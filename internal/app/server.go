@@ -241,7 +241,7 @@ func runServer(cc *CCClient, cfg *Config, usage *UsageTracker, ring *logRing) er
 	loadedModels := len(availableModels())
 	availableCount := 0
 	for _, model := range modelCatalog {
-		if !isModelExcluded(model.ID, cfg.Excludes()) {
+		if cfg.IsModelExposed(model.ID) {
 			availableCount++
 		}
 	}

@@ -112,7 +112,7 @@ func handleAdminOverview(cfg *Config, pool *AccountPool, keys *ClientKeyPool, us
 		loaded := len(modelCatalog)
 		available := 0
 		for _, m := range modelCatalog {
-			if !isModelExcluded(m.ID, cfg.Excludes()) {
+			if cfg.IsModelExposed(m.ID) {
 				available++
 			}
 		}
@@ -369,22 +369,25 @@ type adminModel struct {
 }
 
 // handleAdminModelsGet lists every loaded upstream model together with its
-// exposure state (exposed = not matching exclude_models).
+// exposure state.
 func handleAdminModelsGet(cfg *Config) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		excludes := cfg.Excludes()
 		models := make([]adminModel, 0, len(modelCatalog))
 		for _, m := range modelCatalog {
-			models = append(models, adminModel{ID: m.ID, Exposed: !isModelExcluded(m.ID, excludes)})
+			models = append(models, adminModel{ID: m.ID, Exposed: cfg.IsModelExposed(m.ID)})
 		}
-		writeAdminJSON(w, 200, map[string]any{"models": models, "exclude_models": excludes})
+		writeAdminJSON(w, 200, map[string]any{
+			"models":             models,
+			"exclude_models":     cfg.Excludes(),
+			"expose_models":      cfg.Exposed(),
+			"new_models_default": cfg.NewModelsPolicy(),
+		})
 	}
 }
 
-// handleAdminModelsPut sets the exposed model set. The persisted
-// exclude_models becomes "catalog IDs the user unchecked"; prefix entries
-// that match no loaded model are kept so they still guard chat-time
-// requests for models outside the current catalog.
+// handleAdminModelsPut sets the exposed model set. In "expose" mode it updates
+// exclude_models (keeping non-catalog prefix entries); in "hide" mode it
+// updates expose_models (keeping non-catalog explicit entries).
 func handleAdminModelsPut(cfg *Config) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -396,40 +399,78 @@ func handleAdminModelsPut(cfg *Config) http.HandlerFunc {
 		}
 		exposed := make(map[string]bool, len(body.Exposed))
 		for _, id := range body.Exposed {
-			exposed[strings.TrimSpace(id)] = true
+			if trimmed := strings.TrimSpace(id); trimmed != "" {
+				exposed[trimmed] = true
+			}
 		}
 
-		excludes := make([]string, 0, len(modelCatalog))
-		known := make(map[string]bool, len(modelCatalog))
-		for _, m := range modelCatalog {
-			known[m.ID] = true
-			if !exposed[m.ID] {
-				excludes = append(excludes, m.ID)
-			}
-		}
-		for _, e := range cfg.Excludes() {
-			if known[e] {
-				continue
-			}
-			matchesCatalog := false
-			for id := range known {
-				if isModelExcluded(id, []string{e}) {
-					matchesCatalog = true
-					break
+		policy := cfg.NewModelsPolicy()
+		if policy == NewModelsHide {
+			nextExposed := make([]string, 0, len(body.Exposed))
+			known := make(map[string]bool, len(modelCatalog))
+			seen := make(map[string]bool, len(body.Exposed))
+			if len(modelCatalog) > 0 {
+				for _, m := range modelCatalog {
+					known[m.ID] = true
+					if exposed[m.ID] && !seen[m.ID] {
+						nextExposed = append(nextExposed, m.ID)
+						seen[m.ID] = true
+					}
+				}
+				for _, e := range cfg.Exposed() {
+					if !known[e] && !seen[e] {
+						nextExposed = append(nextExposed, e)
+						seen[e] = true
+					}
+				}
+			} else {
+				for _, id := range body.Exposed {
+					id = strings.TrimSpace(id)
+					if id != "" && !seen[id] {
+						nextExposed = append(nextExposed, id)
+						seen[id] = true
+					}
 				}
 			}
-			if !matchesCatalog {
-				excludes = append(excludes, e)
+			cfg.SetExposed(nextExposed)
+		} else {
+			excludes := make([]string, 0, len(modelCatalog))
+			known := make(map[string]bool, len(modelCatalog))
+			for _, m := range modelCatalog {
+				known[m.ID] = true
+				if !exposed[m.ID] {
+					excludes = append(excludes, m.ID)
+				}
 			}
+			for _, e := range cfg.Excludes() {
+				if known[e] {
+					continue
+				}
+				matchesCatalog := false
+				for id := range known {
+					if isModelExcluded(id, []string{e}) {
+						matchesCatalog = true
+						break
+					}
+				}
+				if !matchesCatalog {
+					excludes = append(excludes, e)
+				}
+			}
+			cfg.SetExcludes(excludes)
 		}
 
-		cfg.SetExcludes(excludes)
 		if err := saveConfig(configFile, cfg); err != nil {
 			writeAdminError(w, r, 500, "applied but saving config failed: "+err.Error())
 			return
 		}
-		log.Printf("model exposure updated via webui (%d exposed, %d excluded)", len(exposed), len(excludes))
-		writeAdminJSON(w, 200, map[string]any{"exclude_models": excludes})
+		log.Printf("model exposure updated via webui (policy=%s, %d exposed)", policy, len(exposed))
+		writeAdminJSON(w, 200, map[string]any{
+			"ok":                 true,
+			"new_models_default": policy,
+			"exclude_models":     cfg.Excludes(),
+			"expose_models":      cfg.Exposed(),
+		})
 	}
 }
 
@@ -617,6 +658,7 @@ func adminSettingsFrom(cfg *Config) adminSettings {
 	return adminSettings{
 		BaseURL:          cfg.UpstreamBaseURL(),
 		ExcludeModels:    cfg.Excludes(),
+		NewModelsDefault: cfg.NewModelsPolicy(),
 		Host:             cfg.Host,
 		Port:             cfg.Port,
 		WebUI:            cfg.WebUIEnabled(),
@@ -627,6 +669,7 @@ func adminSettingsFrom(cfg *Config) adminSettings {
 type adminSettings struct {
 	BaseURL          string   `json:"base_url"`
 	ExcludeModels    []string `json:"exclude_models"`
+	NewModelsDefault string   `json:"new_models_default"`
 	Host             string   `json:"host"`
 	Port             int      `json:"port"`
 	WebUI            bool     `json:"webui"`
@@ -634,13 +677,14 @@ type adminSettings struct {
 }
 
 type adminSettingsUpdate struct {
-	BaseURL       *string   `json:"base_url"`
-	ExcludeModels *[]string `json:"exclude_models"`
-	Host          *string   `json:"host"`
-	Port          *int      `json:"port"`
-	WebUI         *bool     `json:"webui"`
-	AdminPassword *string   `json:"admin_password"`
-	OldPassword   *string   `json:"old_password"`
+	BaseURL          *string   `json:"base_url"`
+	ExcludeModels    *[]string `json:"exclude_models"`
+	NewModelsDefault *string   `json:"new_models_default"`
+	Host             *string   `json:"host"`
+	Port             *int      `json:"port"`
+	WebUI            *bool     `json:"webui"`
+	AdminPassword    *string   `json:"admin_password"`
+	OldPassword      *string   `json:"old_password"`
 }
 
 // handleAdminSettingsPut applies settings. exclude_models, base_url, and the
@@ -669,6 +713,14 @@ func handleAdminSettingsPut(cfg *Config, cc *CCClient, pool *AccountPool) http.H
 
 		if body.ExcludeModels != nil {
 			cfg.SetExcludes(normalizeExcludeModels(*body.ExcludeModels))
+		}
+		if body.NewModelsDefault != nil {
+			policy := strings.ToLower(strings.TrimSpace(*body.NewModelsDefault))
+			if policy != NewModelsExpose && policy != NewModelsHide {
+				writeAdminError(w, r, 400, "new_models_default must be \"expose\" or \"hide\"")
+				return
+			}
+			cfg.SwitchNewModelsPolicy(policy, modelCatalog)
 		}
 		if body.BaseURL != nil {
 			url := strings.TrimSpace(*body.BaseURL)

@@ -39,7 +39,7 @@ func handleChatCompletions(cc *CCClient, cfg *Config, usage *UsageTracker) http.
 			writeError(w, 400, "invalid_request_error", "model is required")
 			return
 		}
-		if isModelExcluded(req.Model, cfg.Excludes()) {
+		if !cfg.IsModelExposed(req.Model) {
 			writeError(w, 404, "invalid_request_error", fmt.Sprintf("model %q is not available", req.Model))
 			return
 		}
@@ -375,10 +375,9 @@ func handleNonStream(w http.ResponseWriter, resp *http.Response, model string, u
 func handleModels(cfg *Config) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		excludes := cfg.Excludes()
 		filtered := make([]ModelInfo, 0, len(modelCatalog))
 		for _, m := range modelCatalog {
-			if !isModelExcluded(m.ID, excludes) {
+			if cfg.IsModelExposed(m.ID) {
 				filtered = append(filtered, m)
 			}
 		}

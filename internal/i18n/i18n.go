@@ -56,6 +56,7 @@ var translations = map[Lang]map[string]string{
 		"admin_password must be at least 8 characters": "admin_password 至少 8 位",
 		"base_url cannot be empty":                     "base_url 不能为空",
 		"current admin password is incorrect":          "当前管理密码不正确",
+		"new_models_default must be \"expose\" or \"hide\"": "new_models_default 必须为 \"expose\" 或 \"hide\"",
 
 		// OAuth
 		"oauth callback url must use http or https":       "回调地址必须使用 http 或 https",

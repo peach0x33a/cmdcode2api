@@ -1,7 +1,9 @@
 package app
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -133,4 +135,101 @@ func loadConfigForTest(t *testing.T) *Config {
 		t.Fatal(err)
 	}
 	return cfg
+}
+
+func TestAdminNewModelsDefaultHideAndSwitch(t *testing.T) {
+	srv, _, _, cfg, _, _ := newAdminTestEnv(t)
+	modelCatalog = []ModelInfo{
+		{ID: "model-a", Object: "model", Created: 1700000000, OwnedBy: "commandcode"},
+		{ID: "model-b", Object: "model", Created: 1700000000, OwnedBy: "commandcode"},
+		{ID: "vendor/model-c", Object: "model", Created: 1700000000, OwnedBy: "commandcode"},
+	}
+	t.Cleanup(func() { modelCatalog = nil })
+
+	// Hide model-b in default "expose" mode.
+	resp, _ := adminRequest(t, srv, "PUT", "/admin/api/models", "admin-pass-123",
+		map[string]any{"exposed": []string{"model-a", "vendor/model-c"}})
+	if resp.StatusCode != 200 {
+		t.Fatalf("put models status = %d", resp.StatusCode)
+	}
+
+	// Switch new_models_default to "hide" via settings.
+	resp, payload := adminRequest(t, srv, "PUT", "/admin/api/settings", "admin-pass-123",
+		map[string]any{"new_models_default": "hide"})
+	if resp.StatusCode != 200 {
+		t.Fatalf("put settings status = %d: %v", resp.StatusCode, payload)
+	}
+	if rr := payload["restart_required"].([]any); len(rr) != 0 {
+		t.Fatalf("restart_required = %v, want empty", rr)
+	}
+	if got := payload["settings"].(map[string]any)["new_models_default"]; got != "hide" {
+		t.Fatalf("settings.new_models_default = %v, want hide", got)
+	}
+
+	// Existing visibility is preserved.
+	if !cfg.IsModelExposed("model-a") || cfg.IsModelExposed("model-b") || !cfg.IsModelExposed("vendor/model-c") {
+		t.Fatalf("existing model visibility not preserved after switch")
+	}
+	if !cfg.IsModelExposed("model-c") {
+		t.Fatalf("expected unprefixed model-c to resolve to vendor/model-c and be exposed")
+	}
+
+	// Simulate upstream adding model-d and model-a-pro: both must be hidden by default,
+	// and model-a must not prefix-match model-a-pro.
+	modelCatalog = append(modelCatalog,
+		ModelInfo{ID: "model-d", Object: "model", Created: 1700000000, OwnedBy: "commandcode"},
+		ModelInfo{ID: "model-a-pro", Object: "model", Created: 1700000000, OwnedBy: "commandcode"},
+	)
+	if cfg.IsModelExposed("model-d") || cfg.IsModelExposed("model-a-pro") {
+		t.Fatalf("newly added models should be hidden in hide mode")
+	}
+
+	// /v1/models omits hidden models.
+	rec := httptest.NewRecorder()
+	handleModels(cfg)(rec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	var list ModelList
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Data) != 2 || list.Data[0].ID != "model-a" || list.Data[1].ID != "vendor/model-c" {
+		t.Fatalf("/v1/models = %+v, want [model-a, vendor/model-c]", list.Data)
+	}
+
+	// Expose model-d via PUT /admin/api/models and verify persistence.
+	resp, _ = adminRequest(t, srv, "PUT", "/admin/api/models", "admin-pass-123",
+		map[string]any{"exposed": []string{"model-a", "vendor/model-c", "model-d"}})
+	if resp.StatusCode != 200 {
+		t.Fatalf("put models in hide mode status = %d", resp.StatusCode)
+	}
+	if !cfg.IsModelExposed("model-d") || cfg.IsModelExposed("model-a-pro") {
+		t.Fatalf("model-d should be exposed and model-a-pro hidden")
+	}
+	saved := loadConfigForTest(t)
+	if saved.NewModelsPolicy() != NewModelsHide || len(saved.Exposed()) != 3 {
+		t.Fatalf("saved config policy=%s exposed=%v", saved.NewModelsPolicy(), saved.Exposed())
+	}
+
+	// Switch back to "expose": model-b and model-a-pro remain hidden,
+	// while a newly added model-e is automatically exposed.
+	resp, _ = adminRequest(t, srv, "PUT", "/admin/api/settings", "admin-pass-123",
+		map[string]any{"new_models_default": "expose"})
+	if resp.StatusCode != 200 {
+		t.Fatalf("switch back to expose status = %d", resp.StatusCode)
+	}
+	modelCatalog = append(modelCatalog, ModelInfo{ID: "model-e", Object: "model", Created: 1700000000, OwnedBy: "commandcode"})
+	if cfg.IsModelExposed("model-b") || cfg.IsModelExposed("model-a-pro") {
+		t.Fatalf("previously hidden models must stay hidden after switching back to expose")
+	}
+	if !cfg.IsModelExposed("model-e") {
+		t.Fatalf("new model-e should be exposed by default in expose mode")
+	}
+}
+
+func TestAdminSettingsRejectsInvalidNewModelsDefault(t *testing.T) {
+	srv, _, _, _, _, _ := newAdminTestEnv(t)
+	resp, _ := adminRequest(t, srv, "PUT", "/admin/api/settings", "admin-pass-123",
+		map[string]any{"new_models_default": "invalid"})
+	if resp.StatusCode != 400 {
+		t.Fatalf("status = %d, want 400", resp.StatusCode)
+	}
 }

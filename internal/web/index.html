@@ -2366,6 +2366,40 @@ function dismissToast(el) {
   setTimeout(() => el.remove(), 200);
 }
 
+async function copyText(text) {
+  const value = String(text ?? "");
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(value);
+      return;
+    } catch (_) {}
+  }
+  const ta = document.createElement("textarea");
+  ta.value = value;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.top = "-9999px";
+  ta.style.left = "-9999px";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  const prevFocus = document.activeElement;
+  ta.focus({ preventScroll: true });
+  ta.select();
+  ta.setSelectionRange(0, value.length);
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } finally {
+    ta.remove();
+    if (prevFocus && typeof prevFocus.focus === "function") {
+      try { prevFocus.focus({ preventScroll: true }); } catch (_) {}
+    }
+  }
+  if (!ok) {
+    throw new Error("Clipboard copy failed");
+  }
+}
+
 async function api(path, opts = {}) {
   const token = opts.token === undefined ? state.token : opts.token;
   const base = opts.base === undefined ? state.base : opts.base;
@@ -3698,7 +3732,7 @@ async function revealKey(id) {
 async function copyKey(id) {
   try {
     const val = state.revealedKeyValues.get(id) || await fetchKeyValue(id);
-    await navigator.clipboard.writeText(val);
+    await copyText(val);
     toast(t("keys.copied"));
   } catch (e) { toast(e.message, true); }
 }
@@ -3981,7 +4015,7 @@ async function copyOAuthLink() {
   const href = $("#oauth-open").href;
   if (!href || href === "#" || href.endsWith("#")) { $("#oauth-err").textContent = t("oauth.linkMissing"); return; }
   try {
-    await navigator.clipboard.writeText(href);
+    await copyText(href);
     toast(t("oauth.authLinkCopied"));
   } catch (_) { $("#oauth-err").textContent = t("oauth.copyFailed"); }
 }
@@ -4198,7 +4232,7 @@ document.addEventListener("click", async e => {
       e.stopPropagation();
       const mid = actEl.dataset.mid;
       try {
-        await navigator.clipboard.writeText(mid);
+        await copyText(mid);
         toast(t("models.copiedId", { id: mid }));
       } catch (err) { toast(err.message, true); }
       break;

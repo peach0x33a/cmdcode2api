@@ -13,6 +13,9 @@ type AccountConfig struct {
 	Name    string `yaml:"name"`
 	APIKey  string `yaml:"api_key"`
 	Enabled *bool  `yaml:"enabled,omitempty"` // nil means enabled
+	// PauseBelowCredits parks this account while its remaining monthly
+	// balance is at or below this USD amount. Zero disables the guard.
+	PauseBelowCredits float64 `yaml:"pause_below_credits,omitempty"`
 }
 
 func (a AccountConfig) IsEnabled() bool {
@@ -30,6 +33,11 @@ type ClientKeyConfig struct {
 func (k ClientKeyConfig) IsEnabled() bool {
 	return k.Enabled == nil || *k.Enabled
 }
+
+const (
+	NewModelsExpose = "expose"
+	NewModelsHide   = "hide"
+)
 
 type Config struct {
 	APIKey string `yaml:"api_key,omitempty"`
@@ -54,11 +62,13 @@ type Config struct {
 		Accounts []AccountConfig `yaml:"accounts,omitempty"`
 	} `yaml:"commandcode"`
 
-	ExcludeModels []string `yaml:"exclude_models"`
-	Debug         bool     `yaml:"-"` // runtime flag, not persisted
+	ExcludeModels    []string `yaml:"exclude_models"`
+	ExposeModels     []string `yaml:"expose_models,omitempty"`
+	NewModelsDefault string   `yaml:"new_models_default,omitempty"`
+	Debug            bool     `yaml:"-"` // runtime flag, not persisted
 
 	// mu guards the fields that the admin API mutates while request handlers
-	// read them (ExcludeModels, CommandCode.BaseURL, AdminPassword).
+	// read them (ExcludeModels, ExposeModels, NewModelsDefault, CommandCode.BaseURL, AdminPassword).
 	mu sync.RWMutex
 }
 
@@ -76,6 +86,114 @@ func (c *Config) SetExcludes(list []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.ExcludeModels = list
+}
+
+func (c *Config) Exposed() []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.ExposeModels
+}
+
+func (c *Config) SetExposed(list []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ExposeModels = list
+}
+
+func (c *Config) NewModelsPolicy() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.NewModelsDefault == NewModelsHide {
+		return NewModelsHide
+	}
+	return NewModelsExpose
+}
+
+func (c *Config) SetNewModelsDefault(policy string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if policy == NewModelsHide {
+		c.NewModelsDefault = NewModelsHide
+	} else {
+		c.NewModelsDefault = NewModelsExpose
+	}
+}
+
+func (c *Config) IsModelExposed(model string) bool {
+	c.mu.RLock()
+	policy := c.NewModelsDefault
+	excludes := c.ExcludeModels
+	exposed := c.ExposeModels
+	c.mu.RUnlock()
+	if policy == NewModelsHide {
+		return isModelIncluded(model, exposed)
+	}
+	return !isModelExcluded(model, excludes)
+}
+
+// SwitchNewModelsPolicy transitions between "expose" and "hide" while
+// snapshotting the current catalog visibility so existing models keep their
+// exact exposure state.
+func (c *Config) SwitchNewModelsPolicy(target string, catalog []ModelInfo) {
+	if target != NewModelsHide {
+		target = NewModelsExpose
+	}
+	if c.NewModelsPolicy() == target {
+		return
+	}
+	known := make(map[string]bool, len(catalog))
+	for _, m := range catalog {
+		known[m.ID] = true
+	}
+	if target == NewModelsHide {
+		nextExposed := make([]string, 0, len(catalog))
+		seen := make(map[string]bool, len(catalog))
+		for _, m := range catalog {
+			if c.IsModelExposed(m.ID) && !seen[m.ID] {
+				nextExposed = append(nextExposed, m.ID)
+				seen[m.ID] = true
+			}
+		}
+		for _, e := range c.Exposed() {
+			if !known[e] && !seen[e] {
+				nextExposed = append(nextExposed, e)
+				seen[e] = true
+			}
+		}
+		c.mu.Lock()
+		c.ExposeModels = nextExposed
+		c.NewModelsDefault = NewModelsHide
+		c.mu.Unlock()
+		return
+	}
+	nextExcludes := make([]string, 0, len(catalog))
+	seen := make(map[string]bool, len(catalog))
+	for _, m := range catalog {
+		if !c.IsModelExposed(m.ID) && !seen[m.ID] {
+			nextExcludes = append(nextExcludes, m.ID)
+			seen[m.ID] = true
+		}
+	}
+	for _, e := range c.Excludes() {
+		if known[e] || seen[e] {
+			continue
+		}
+		matchesCatalog := false
+		for id := range known {
+			if isModelExcluded(id, []string{e}) {
+				matchesCatalog = true
+				break
+			}
+		}
+		if !matchesCatalog {
+			nextExcludes = append(nextExcludes, e)
+			seen[e] = true
+		}
+	}
+	c.mu.Lock()
+	c.ExcludeModels = nextExcludes
+	c.NewModelsDefault = NewModelsExpose
+	c.mu.Unlock()
 }
 
 func (c *Config) UpstreamBaseURL() string {

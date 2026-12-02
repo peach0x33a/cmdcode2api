@@ -86,3 +86,24 @@ func isModelExcluded(model string, excludes []string) bool {
 	}
 	return false
 }
+
+func isModelIncluded(model string, allowed []string) bool {
+	model = strings.TrimSpace(model)
+	if model == "" || len(allowed) == 0 {
+		return false
+	}
+	resolved := resolveModelName(model)
+	for _, a := range allowed {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			continue
+		}
+		if a == model || a == resolved {
+			return true
+		}
+		if !strings.Contains(a, "/") && strings.HasSuffix(model, "/"+a) {
+			return true
+		}
+	}
+	return false
+}

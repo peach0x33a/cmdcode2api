@@ -189,6 +189,8 @@ func runServer(cc *CCClient, cfg *Config, usage *UsageTracker, ring *logRing) er
 	}
 	keys := NewClientKeyPool(cfg.APIKeys)
 	quotas := NewQuotaService(cc, pool, usage)
+	// Honor persisted credit floors before the first request can be routed.
+	quotas.ApplyCached()
 
 	mux := http.NewServeMux()
 
@@ -255,7 +257,7 @@ func runServer(cc *CCClient, cfg *Config, usage *UsageTracker, ring *logRing) er
 	loadedModels := len(availableModels())
 	availableCount := 0
 	for _, model := range modelCatalog {
-		if !isModelExcluded(model.ID, cfg.Excludes()) {
+		if cfg.IsModelExposed(model.ID) {
 			availableCount++
 		}
 	}

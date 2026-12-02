@@ -294,6 +294,9 @@ func (c *CCClient) doSend(ctx context.Context, body []byte, apiKey string) (*htt
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	setCCHeaders(httpReq.Header, apiKey)
+	if zdr := cmdZdrFrom(ctx); zdr != "" {
+		httpReq.Header.Set("X-Cmd-Zdr", zdr)
+	}
 
 	resp, err := c.Client.Do(httpReq)
 	if err != nil {

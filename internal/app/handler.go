@@ -48,7 +48,12 @@ func handleChatCompletions(cc *CCClient, cfg *Config, usage *UsageTracker) http.
 			return
 		}
 
-		resp, acct, err := cc.Send(r.Context(), &req)
+		ctx := r.Context()
+		if zdr := r.Header.Get("X-Cmd-Zdr"); zdr != "" {
+			ctx = withCmdZdr(ctx, zdr)
+		}
+
+		resp, acct, err := cc.Send(ctx, &req)
 		if err != nil {
 			var invalid *invalidRequestError
 			if errors.As(err, &invalid) {

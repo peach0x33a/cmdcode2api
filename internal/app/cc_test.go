@@ -437,3 +437,57 @@ func TestContentPartNormalizesImageShapes(t *testing.T) {
 		})
 	}
 }
+
+func TestCCClientDoSendPassesXCmdZdrHeader(t *testing.T) {
+	var got http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	client := NewCCClient("cc-key", srv.URL)
+	ctx := withCmdZdr(context.Background(), "zdr-enabled")
+	req := &ChatRequest{
+		Model:    "deepseek/deepseek-v4-flash",
+		Messages: []Message{{Role: "user", Content: TextContent("hi")}},
+	}
+	resp, _, err := client.Send(ctx, req)
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	resp.Body.Close()
+
+	if got.Get("X-Cmd-Zdr") != "zdr-enabled" {
+		t.Errorf("X-Cmd-Zdr = %q, want %q", got.Get("X-Cmd-Zdr"), "zdr-enabled")
+	}
+	if len(got.Values("X-Cmd-Zdr")) != 1 {
+		t.Errorf("X-Cmd-Zdr count = %d, want exactly 1", len(got.Values("X-Cmd-Zdr")))
+	}
+}
+
+func TestCCClientDoSendOmitsXCmdZdrHeaderWhenNotProvided(t *testing.T) {
+	var got http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	client := NewCCClient("cc-key", srv.URL)
+	req := &ChatRequest{
+		Model:    "deepseek/deepseek-v4-flash",
+		Messages: []Message{{Role: "user", Content: TextContent("hi")}},
+	}
+	resp, _, err := client.Send(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	resp.Body.Close()
+
+	if _, ok := got["X-Cmd-Zdr"]; ok {
+		t.Errorf("X-Cmd-Zdr should not be present, got: %v", got["X-Cmd-Zdr"])
+	}
+}

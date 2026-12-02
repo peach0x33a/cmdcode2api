@@ -20,17 +20,33 @@ import (
 
 var serverStartedAt = time.Now()
 
-// ctxKeyClientKeyID identifies the authenticated client key in request
-// contexts.
+// ctxKey identifies private context keys in request contexts.
 type ctxKey int
 
-const ctxKeyClientKeyID ctxKey = iota
+const (
+	ctxKeyClientKeyID ctxKey = iota
+	ctxKeyCmdZdr
+)
 
 // clientKeyID returns the authenticated client key ID stored by
 // authMiddleware, or "".
 func clientKeyIDFrom(ctx context.Context) string {
 	id, _ := ctx.Value(ctxKeyClientKeyID).(string)
 	return id
+}
+
+// withCmdZdr returns a context with the X-Cmd-Zdr header value attached.
+func withCmdZdr(ctx context.Context, val string) context.Context {
+	return context.WithValue(ctx, ctxKeyCmdZdr, val)
+}
+
+// cmdZdrFrom returns the X-Cmd-Zdr header value stored in ctx, or "".
+func cmdZdrFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	val, _ := ctx.Value(ctxKeyCmdZdr).(string)
+	return val
 }
 
 func authMiddleware(cfg *Config, keys *ClientKeyPool) func(http.Handler) http.Handler {
@@ -144,7 +160,7 @@ func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Cmd-Zdr")
 		if r.Method == "OPTIONS" {
 			w.WriteHeader(204)
 			return

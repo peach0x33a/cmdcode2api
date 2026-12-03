@@ -491,3 +491,96 @@ func TestCCClientDoSendOmitsXCmdZdrHeaderWhenNotProvided(t *testing.T) {
 		t.Errorf("X-Cmd-Zdr should not be present, got: %v", got["X-Cmd-Zdr"])
 	}
 }
+
+func TestCCClientSendZDRPrecedenceAndFailover(t *testing.T) {
+	type seenReq struct {
+		auth string
+		zdr  string
+		has  bool
+	}
+	var seen []seenReq
+	failFirst := false
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, has := r.Header["X-Cmd-Zdr"]
+		seen = append(seen, seenReq{
+			auth: r.Header.Get("Authorization"),
+			zdr:  r.Header.Get("X-Cmd-Zdr"),
+			has:  has,
+		})
+		if failFirst && len(seen) == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"message":"rate limited"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	req := &ChatRequest{
+		Model:    "deepseek/deepseek-v4-flash",
+		Messages: []Message{{Role: "user", Content: TextContent("hi")}},
+	}
+
+	t.Run("global on with inherit/on/off accounts", func(t *testing.T) {
+		pool := NewAccountPool([]AccountConfig{
+			{Name: "inherit", APIKey: "key-inherit", ZDR: ZDRInherit},
+			{Name: "forced-off", APIKey: "key-off", ZDR: ZDROff},
+			{Name: "forced-on", APIKey: "key-on", ZDR: ZDROn},
+		})
+		client := NewCCClientWithPool(pool, srv.URL)
+		client.SetZDR(true)
+		seen = nil
+		failFirst = false
+
+		for i := 0; i < 3; i++ {
+			resp, _, err := client.Send(context.Background(), req)
+			if err != nil {
+				t.Fatalf("Send(%d): %v", i, err)
+			}
+			resp.Body.Close()
+		}
+		if len(seen) != 3 {
+			t.Fatalf("seen = %d, want 3", len(seen))
+		}
+		if !seen[0].has || seen[0].zdr != "1" {
+			t.Errorf("inherit with global on: %+v, want X-Cmd-Zdr=1", seen[0])
+		}
+		if seen[1].has {
+			t.Errorf("forced-off with global on: %+v, want no X-Cmd-Zdr", seen[1])
+		}
+		if !seen[2].has || seen[2].zdr != "1" {
+			t.Errorf("forced-on with global on: %+v, want X-Cmd-Zdr=1", seen[2])
+		}
+	})
+
+	t.Run("client header overrides account off and survives failover", func(t *testing.T) {
+		pool := NewAccountPool([]AccountConfig{
+			{Name: "first-off", APIKey: "key-1", ZDR: ZDROff},
+			{Name: "second-inherit", APIKey: "key-2", ZDR: ZDRInherit},
+		})
+		client := NewCCClientWithPool(pool, srv.URL)
+		client.SetZDR(false)
+		seen = nil
+		failFirst = true
+
+		ctx := withCmdZdr(context.Background(), "custom-zdr")
+		resp, acct, err := client.Send(ctx, req)
+		if err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+		resp.Body.Close()
+		if acct == nil || acct.Name != "second-inherit" {
+			t.Fatalf("acct = %v, want second-inherit", acct)
+		}
+		if len(seen) != 2 {
+			t.Fatalf("seen = %d, want 2", len(seen))
+		}
+		for i, s := range seen {
+			if !s.has || s.zdr != "custom-zdr" {
+				t.Errorf("attempt %d got %+v, want X-Cmd-Zdr=custom-zdr", i, s)
+			}
+		}
+	})
+}

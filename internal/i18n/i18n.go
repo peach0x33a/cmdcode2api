@@ -47,6 +47,7 @@ var translations = map[Lang]map[string]string{
 		"api_key is required":                     "api_key 不能为空",
 		"api_key cannot be empty":                 "api_key 不能为空",
 		"an account with this key already exists": "该 Key 对应的账号已存在",
+		"zdr must be \"inherit\", \"on\", or \"off\"": "zdr 必须为 \"inherit\"、\"on\" 或 \"off\"",
 
 		// client keys
 		"key not found":                        "密钥不存在",

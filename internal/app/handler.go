@@ -49,7 +49,7 @@ func handleChatCompletions(cc *CCClient, cfg *Config, usage *UsageTracker) http.
 		}
 
 		ctx := r.Context()
-		if zdr := r.Header.Get("X-Cmd-Zdr"); zdr != "" {
+		if zdr := strings.TrimSpace(r.Header.Get("X-Cmd-Zdr")); zdr != "" {
 			ctx = withCmdZdr(ctx, zdr)
 		}
 

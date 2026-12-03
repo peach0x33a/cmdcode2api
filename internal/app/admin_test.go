@@ -162,6 +162,30 @@ func TestAdminAccountLifecycle(t *testing.T) {
 		t.Fatalf("negative threshold status = %d, want 400", resp.StatusCode)
 	}
 
+	// ZDR override via PATCH
+	resp, payload = adminRequest(t, srv, "PATCH", "/admin/api/accounts/"+id, "admin-pass-123",
+		map[string]any{"zdr": "on"})
+	if resp.StatusCode != 200 || payload["zdr"] != "on" {
+		t.Fatalf("patched zdr = %d %v, want 200 on", resp.StatusCode, payload["zdr"])
+	}
+	saved, err = loadConfig(configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.CommandCode.Accounts) != 1 || saved.CommandCode.Accounts[0].ZDR != "on" {
+		t.Fatalf("persisted zdr = %+v", saved.CommandCode.Accounts)
+	}
+	resp, _ = adminRequest(t, srv, "PATCH", "/admin/api/accounts/"+id, "admin-pass-123",
+		map[string]any{"zdr": "invalid"})
+	if resp.StatusCode != 400 {
+		t.Fatalf("invalid zdr status = %d, want 400", resp.StatusCode)
+	}
+	resp, payload = adminRequest(t, srv, "PATCH", "/admin/api/accounts/"+id, "admin-pass-123",
+		map[string]any{"zdr": "inherit"})
+	if resp.StatusCode != 200 || payload["zdr"] != "inherit" {
+		t.Fatalf("reset zdr = %d %v, want 200 inherit", resp.StatusCode, payload["zdr"])
+	}
+
 	// Delete
 	resp, _ = adminRequest(t, srv, "DELETE", "/admin/api/accounts/"+id, "admin-pass-123", nil)
 	if resp.StatusCode != 200 {
@@ -458,5 +482,38 @@ func TestLocalizeQuotaSnapshot(t *testing.T) {
 	// Nil is nil-safe (mirrors usage.Quota returning nil for unknown accounts).
 	if got := localizeQuotaSnapshot(i18n.ZHCN, nil); got != nil {
 		t.Fatalf("nil snapshot = %+v, want nil", got)
+	}
+}
+
+func TestAdminSettingsZDR(t *testing.T) {
+	srv, _, _, cfg, _, _ := newAdminTestEnv(t)
+
+	resp, payload := adminRequest(t, srv, "GET", "/admin/api/settings", "admin-pass-123", nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("GET settings status = %d", resp.StatusCode)
+	}
+	if payload["zdr"] != false {
+		t.Fatalf("initial zdr = %v, want false", payload["zdr"])
+	}
+
+	resp, payload = adminRequest(t, srv, "PUT", "/admin/api/settings", "admin-pass-123",
+		map[string]any{"zdr": true})
+	if resp.StatusCode != 200 {
+		t.Fatalf("PUT settings status = %d", resp.StatusCode)
+	}
+	settingsMap := payload["settings"].(map[string]any)
+	if settingsMap["zdr"] != true {
+		t.Fatalf("updated zdr = %v, want true", settingsMap["zdr"])
+	}
+	if !cfg.ZDREnabled() {
+		t.Fatalf("cfg.ZDREnabled=%v, want true", cfg.ZDREnabled())
+	}
+
+	saved, err := loadConfig(configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !saved.ZDREnabled() {
+		t.Fatal("persisted config zdr = false, want true")
 	}
 }

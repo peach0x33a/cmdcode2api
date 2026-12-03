@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 
 	"gopkg.in/yaml.v3"
@@ -16,6 +17,9 @@ type AccountConfig struct {
 	// PauseBelowCredits parks this account while its remaining monthly
 	// balance is at or below this USD amount. Zero disables the guard.
 	PauseBelowCredits float64 `yaml:"pause_below_credits,omitempty"`
+	// ZDR overrides the global ZDR setting for this account ("inherit", "on", "off").
+	// Empty means "inherit".
+	ZDR string `yaml:"zdr,omitempty"`
 }
 
 func (a AccountConfig) IsEnabled() bool {
@@ -39,6 +43,25 @@ const (
 	NewModelsHide   = "hide"
 )
 
+const (
+	ZDRInherit = "inherit"
+	ZDROn      = "on"
+	ZDROff     = "off"
+)
+
+func normalizeZDRMode(v string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", ZDRInherit:
+		return ZDRInherit, true
+	case ZDROn:
+		return ZDROn, true
+	case ZDROff:
+		return ZDROff, true
+	default:
+		return "", false
+	}
+}
+
 type Config struct {
 	APIKey string `yaml:"api_key,omitempty"`
 	// APIKeys is the list of local client keys. The legacy single api_key
@@ -59,6 +82,7 @@ type Config struct {
 		// Accounts on load and cleared on save once accounts exist.
 		APIKey   string          `yaml:"api_key,omitempty"`
 		BaseURL  string          `yaml:"base_url,omitempty"`
+		ZDR      bool            `yaml:"zdr,omitempty"`
 		Accounts []AccountConfig `yaml:"accounts,omitempty"`
 	} `yaml:"commandcode"`
 
@@ -206,6 +230,18 @@ func (c *Config) SetUpstreamBaseURL(url string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.CommandCode.BaseURL = url
+}
+
+func (c *Config) ZDREnabled() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.CommandCode.ZDR
+}
+
+func (c *Config) SetZDR(enabled bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.CommandCode.ZDR = enabled
 }
 
 func (c *Config) adminPassword() string {

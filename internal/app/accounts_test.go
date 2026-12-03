@@ -408,3 +408,27 @@ func TestLogRingAfterSequence(t *testing.T) {
 		t.Fatalf("After(2) = %+v", entries)
 	}
 }
+
+func TestAccountZDRModeRoundTrip(t *testing.T) {
+	pool := NewAccountPool([]AccountConfig{
+		{Name: "a", APIKey: "key-a"},
+		{Name: "b", APIKey: "key-b", ZDR: "ON"},
+		{Name: "c", APIKey: "key-c", ZDR: "off"},
+	})
+	views := pool.Views()
+	if views[0].ZDR != ZDRInherit || views[1].ZDR != ZDROn || views[2].ZDR != ZDROff {
+		t.Fatalf("initial views ZDR = [%s %s %s]", views[0].ZDR, views[1].ZDR, views[2].ZDR)
+	}
+
+	if !pool.SetZDR(accountID("key-a"), ZDROn) {
+		t.Fatal("SetZDR failed for key-a")
+	}
+	if !pool.SetZDR(accountID("key-b"), ZDRInherit) {
+		t.Fatal("SetZDR failed for key-b")
+	}
+
+	cfgList := pool.Config()
+	if cfgList[0].ZDR != ZDROn || cfgList[1].ZDR != "" || cfgList[2].ZDR != ZDROff {
+		t.Fatalf("Config ZDR = [%q %q %q], want [on \"\" off]", cfgList[0].ZDR, cfgList[1].ZDR, cfgList[2].ZDR)
+	}
+}

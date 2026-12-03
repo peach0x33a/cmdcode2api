@@ -35,6 +35,7 @@ type Account struct {
 	pauseBelow       float64
 	paused           bool
 	lastRemaining    *float64
+	zdr              string
 }
 
 func newAccount(name, apiKey string, enabled bool, pauseBelow float64) *Account {
@@ -74,6 +75,31 @@ func (a *Account) Paused() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.paused
+}
+
+// ZDRMode returns the per-account ZDR override: "inherit", "on", or "off".
+func (a *Account) ZDRMode() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.zdr == "" {
+		return ZDRInherit
+	}
+	return a.zdr
+}
+
+// SetZDRMode updates the per-account ZDR override ("inherit", "on", or "off").
+func (a *Account) SetZDRMode(mode string) {
+	norm, ok := normalizeZDRMode(mode)
+	if !ok {
+		norm = ZDRInherit
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if norm == ZDRInherit {
+		a.zdr = ""
+	} else {
+		a.zdr = norm
+	}
 }
 
 // PauseThreshold returns the configured remaining-credit floor, 0 when unset.
@@ -164,6 +190,7 @@ type AccountView struct {
 	RateLimited       bool       `json:"rate_limited"`
 	Paused            bool       `json:"paused"`
 	PauseBelowCredits float64    `json:"pause_below_credits"`
+	ZDR               string     `json:"zdr"`
 	Status            string     `json:"status"`
 	Errors            int64      `json:"errors"`
 	AuthFailures      int        `json:"auth_failures"`
@@ -185,8 +212,12 @@ func (a *Account) View() AccountView {
 		Enabled:           a.Enabled,
 		Paused:            a.paused,
 		PauseBelowCredits: a.pauseBelow,
+		ZDR:               ZDRInherit,
 		Errors:            a.Errors.Load(),
 		AuthFailures:      a.authFailures,
+	}
+	if a.zdr != "" {
+		view.ZDR = a.zdr
 	}
 	if a.lastError != "" {
 		view.LastError = a.lastError
@@ -230,7 +261,9 @@ func NewAccountPool(list []AccountConfig) *AccountPool {
 		if strings.TrimSpace(ac.APIKey) == "" {
 			continue
 		}
-		pool.accounts = append(pool.accounts, newAccount(ac.Name, ac.APIKey, ac.IsEnabled(), ac.PauseBelowCredits))
+		acct := newAccount(ac.Name, ac.APIKey, ac.IsEnabled(), ac.PauseBelowCredits)
+		acct.SetZDRMode(ac.ZDR)
+		pool.accounts = append(pool.accounts, acct)
 	}
 	return pool
 }
@@ -361,6 +394,16 @@ func (p *AccountPool) SetPauseBelowCredits(id string, v float64) bool {
 	return true
 }
 
+// SetZDR updates one account's ZDR override ("inherit", "on", or "off").
+func (p *AccountPool) SetZDR(id, mode string) bool {
+	a := p.Get(id)
+	if a == nil {
+		return false
+	}
+	a.SetZDRMode(mode)
+	return true
+}
+
 // PausedCount reports how many enabled accounts are parked below their
 // credit threshold.
 func (p *AccountPool) PausedCount() int {
@@ -476,11 +519,16 @@ func (p *AccountPool) Config() []AccountConfig {
 	list := make([]AccountConfig, 0, len(p.accounts))
 	for _, a := range p.accounts {
 		enabled := a.Enabled
+		zdr := a.ZDRMode()
+		if zdr == ZDRInherit {
+			zdr = ""
+		}
 		list = append(list, AccountConfig{
 			Name:              a.Name,
 			APIKey:            a.APIKey,
 			Enabled:           &enabled,
 			PauseBelowCredits: a.PauseThreshold(),
+			ZDR:               zdr,
 		})
 	}
 	return list

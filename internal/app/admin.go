@@ -243,6 +243,7 @@ func handleAdminAccountPatch(pool *AccountPool, cfg *Config, usage *UsageTracker
 			Name              *string  `json:"name"`
 			APIKey            *string  `json:"api_key"`
 			PauseBelowCredits *float64 `json:"pause_below_credits"`
+			ZDR               *string  `json:"zdr"`
 		}
 		if err := decodeJSONBody(w, r, &body); err != nil {
 			writeAdminError(w, r, 400, err.Error())
@@ -254,6 +255,17 @@ func handleAdminAccountPatch(pool *AccountPool, cfg *Config, usage *UsageTracker
 				return
 			}
 			if !pool.SetPauseBelowCredits(id, *body.PauseBelowCredits) {
+				writeAdminError(w, r, 404, "account not found")
+				return
+			}
+		}
+		if body.ZDR != nil {
+			mode, ok := normalizeZDRMode(*body.ZDR)
+			if !ok {
+				writeAdminError(w, r, 400, "zdr must be \"inherit\", \"on\", or \"off\"")
+				return
+			}
+			if !pool.SetZDR(id, mode) {
 				writeAdminError(w, r, 404, "account not found")
 				return
 			}
@@ -659,6 +671,7 @@ func adminSettingsFrom(cfg *Config) adminSettings {
 		BaseURL:          cfg.UpstreamBaseURL(),
 		ExcludeModels:    cfg.Excludes(),
 		NewModelsDefault: cfg.NewModelsPolicy(),
+		ZDR:              cfg.ZDREnabled(),
 		Host:             cfg.Host,
 		Port:             cfg.Port,
 		WebUI:            cfg.WebUIEnabled(),
@@ -670,6 +683,7 @@ type adminSettings struct {
 	BaseURL          string   `json:"base_url"`
 	ExcludeModels    []string `json:"exclude_models"`
 	NewModelsDefault string   `json:"new_models_default"`
+	ZDR              bool     `json:"zdr"`
 	Host             string   `json:"host"`
 	Port             int      `json:"port"`
 	WebUI            bool     `json:"webui"`
@@ -680,6 +694,7 @@ type adminSettingsUpdate struct {
 	BaseURL          *string   `json:"base_url"`
 	ExcludeModels    *[]string `json:"exclude_models"`
 	NewModelsDefault *string   `json:"new_models_default"`
+	ZDR              *bool     `json:"zdr"`
 	Host             *string   `json:"host"`
 	Port             *int      `json:"port"`
 	WebUI            *bool     `json:"webui"`
@@ -730,6 +745,10 @@ func handleAdminSettingsPut(cfg *Config, cc *CCClient, pool *AccountPool) http.H
 			}
 			cfg.SetUpstreamBaseURL(url)
 			cc.SetBaseURL(url)
+		}
+		if body.ZDR != nil {
+			cfg.SetZDR(*body.ZDR)
+			cc.SetZDR(*body.ZDR)
 		}
 		if body.AdminPassword != nil {
 			password := strings.TrimSpace(*body.AdminPassword)

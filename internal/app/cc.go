@@ -28,8 +28,9 @@ type CCClient struct {
 	BaseURL string
 	Client  *http.Client
 
-	// baseURLMu guards BaseURL, which the admin API can update at runtime.
+	// baseURLMu guards BaseURL and zdr, which the admin API can update at runtime.
 	baseURLMu sync.RWMutex
+	zdr       bool
 }
 
 func NewCCClient(apiKey, baseURL string) *CCClient {
@@ -54,6 +55,38 @@ func (c *CCClient) SetBaseURL(url string) {
 	c.baseURLMu.Lock()
 	defer c.baseURLMu.Unlock()
 	c.BaseURL = url
+}
+
+func (c *CCClient) ZDREnabled() bool {
+	c.baseURLMu.RLock()
+	defer c.baseURLMu.RUnlock()
+	return c.zdr
+}
+
+func (c *CCClient) SetZDR(enabled bool) {
+	c.baseURLMu.Lock()
+	defer c.baseURLMu.Unlock()
+	c.zdr = enabled
+}
+
+const defaultCmdZdrValue = "1"
+
+func (c *CCClient) effectiveZDR(ctx context.Context, acct *Account) string {
+	if zdr := strings.TrimSpace(cmdZdrFrom(ctx)); zdr != "" {
+		return zdr
+	}
+	if acct != nil {
+		switch acct.ZDRMode() {
+		case ZDROn:
+			return defaultCmdZdrValue
+		case ZDROff:
+			return ""
+		}
+	}
+	if c.ZDREnabled() {
+		return defaultCmdZdrValue
+	}
+	return ""
 }
 
 func (c *CCClient) pool() *AccountPool {
@@ -223,7 +256,7 @@ func (c *CCClient) Send(ctx context.Context, req *ChatRequest) (*http.Response, 
 			break
 		}
 		lastAcct = acct
-		resp, err := c.doSend(ctx, body, acct.APIKey)
+		resp, err := c.doSend(ctx, body, acct.APIKey, c.effectiveZDR(ctx, acct))
 		if err == nil {
 			acct.RecordSuccess()
 			return resp, acct, nil
@@ -300,14 +333,14 @@ func setCCHeaders(h http.Header, apiKey string) {
 	h.Set("User-Agent", ccUserAgent)
 }
 
-func (c *CCClient) doSend(ctx context.Context, body []byte, apiKey string) (*http.Response, error) {
+func (c *CCClient) doSend(ctx context.Context, body []byte, apiKey, zdr string) (*http.Response, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.BaseURLValue()+"/alpha/generate", bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	setCCHeaders(httpReq.Header, apiKey)
-	if zdr := cmdZdrFrom(ctx); zdr != "" {
+	if zdr != "" {
 		httpReq.Header.Set("X-Cmd-Zdr", zdr)
 	}
 

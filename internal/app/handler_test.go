@@ -519,3 +519,53 @@ func TestHandleStreamInvalidArgumentsVariant(t *testing.T) {
 		t.Fatalf("expected tool-call text to pass through as content: %s", body)
 	}
 }
+
+func TestChatCompletionsPassesXCmdZdrHeader(t *testing.T) {
+	var got http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"type":"message","role":"assistant","content":[{"type":"text","text":"ok"}]}`))
+	}))
+	defer upstream.Close()
+
+	handler := handleChatCompletions(NewCCClient("test-key", upstream.URL), &Config{}, &UsageTracker{})
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"deepseek/deepseek-v4-flash","messages":[{"role":"user","content":"hello"}]}`))
+	req.Header.Set("X-Cmd-Zdr", "secret-zdr-token-123")
+	rec := httptest.NewRecorder()
+
+	handler.ServeHTTP(rec, req)
+
+	if got == nil {
+		t.Fatal("upstream was not called")
+	}
+	if got.Get("X-Cmd-Zdr") != "secret-zdr-token-123" {
+		t.Fatalf("upstream X-Cmd-Zdr = %q, want secret-zdr-token-123", got.Get("X-Cmd-Zdr"))
+	}
+	if len(got.Values("X-Cmd-Zdr")) != 1 {
+		t.Fatalf("upstream X-Cmd-Zdr count = %d, want exactly 1", len(got.Values("X-Cmd-Zdr")))
+	}
+}
+
+func TestChatCompletionsOmitsXCmdZdrHeaderWhenAbsent(t *testing.T) {
+	var got http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"type":"message","role":"assistant","content":[{"type":"text","text":"ok"}]}`))
+	}))
+	defer upstream.Close()
+
+	handler := handleChatCompletions(NewCCClient("test-key", upstream.URL), &Config{}, &UsageTracker{})
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"deepseek/deepseek-v4-flash","messages":[{"role":"user","content":"hello"}]}`))
+	rec := httptest.NewRecorder()
+
+	handler.ServeHTTP(rec, req)
+
+	if got == nil {
+		t.Fatal("upstream was not called")
+	}
+	if _, ok := got["X-Cmd-Zdr"]; ok {
+		t.Fatalf("upstream should not have X-Cmd-Zdr header, got %v", got["X-Cmd-Zdr"])
+	}
+}

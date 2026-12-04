@@ -529,7 +529,9 @@ func TestChatCompletionsPassesXCmdZdrHeader(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	handler := handleChatCompletions(NewCCClient("test-key", upstream.URL), &Config{}, &UsageTracker{})
+	cc := NewCCClient("test-key", upstream.URL)
+	cc.SetZDRMode(ZDRPassthrough)
+	handler := handleChatCompletions(cc, &Config{}, &UsageTracker{})
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"deepseek/deepseek-v4-flash","messages":[{"role":"user","content":"hello"}]}`))
 	req.Header.Set("X-Cmd-Zdr", "secret-zdr-token-123")
 	rec := httptest.NewRecorder()
@@ -556,7 +558,9 @@ func TestChatCompletionsOmitsXCmdZdrHeaderWhenAbsent(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	handler := handleChatCompletions(NewCCClient("test-key", upstream.URL), &Config{}, &UsageTracker{})
+	cc := NewCCClient("test-key", upstream.URL)
+	cc.SetZDRMode(ZDRPassthrough)
+	handler := handleChatCompletions(cc, &Config{}, &UsageTracker{})
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"deepseek/deepseek-v4-flash","messages":[{"role":"user","content":"hello"}]}`))
 	rec := httptest.NewRecorder()
 
@@ -567,5 +571,29 @@ func TestChatCompletionsOmitsXCmdZdrHeaderWhenAbsent(t *testing.T) {
 	}
 	if _, ok := got["X-Cmd-Zdr"]; ok {
 		t.Fatalf("upstream should not have X-Cmd-Zdr header, got %v", got["X-Cmd-Zdr"])
+	}
+}
+
+func TestChatCompletionsIgnoresXCmdZdrHeaderWhenGlobalOff(t *testing.T) {
+	var got http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"type":"message","role":"assistant","content":[{"type":"text","text":"ok"}]}`))
+	}))
+	defer upstream.Close()
+
+	handler := handleChatCompletions(NewCCClient("test-key", upstream.URL), &Config{}, &UsageTracker{})
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"deepseek/deepseek-v4-flash","messages":[{"role":"user","content":"hello"}]}`))
+	req.Header.Set("X-Cmd-Zdr", "secret-zdr-token-123")
+	rec := httptest.NewRecorder()
+
+	handler.ServeHTTP(rec, req)
+
+	if got == nil {
+		t.Fatal("upstream was not called")
+	}
+	if _, ok := got["X-Cmd-Zdr"]; ok {
+		t.Fatalf("upstream should not have X-Cmd-Zdr header when global ZDR is off, got %v", got["X-Cmd-Zdr"])
 	}
 }

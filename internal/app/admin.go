@@ -671,7 +671,7 @@ func adminSettingsFrom(cfg *Config) adminSettings {
 		BaseURL:          cfg.UpstreamBaseURL(),
 		ExcludeModels:    cfg.Excludes(),
 		NewModelsDefault: cfg.NewModelsPolicy(),
-		ZDR:              cfg.ZDREnabled(),
+		ZDR:              cfg.ZDRMode(),
 		Host:             cfg.Host,
 		Port:             cfg.Port,
 		WebUI:            cfg.WebUIEnabled(),
@@ -683,7 +683,7 @@ type adminSettings struct {
 	BaseURL          string   `json:"base_url"`
 	ExcludeModels    []string `json:"exclude_models"`
 	NewModelsDefault string   `json:"new_models_default"`
-	ZDR              bool     `json:"zdr"`
+	ZDR              string   `json:"zdr"`
 	Host             string   `json:"host"`
 	Port             int      `json:"port"`
 	WebUI            bool     `json:"webui"`
@@ -694,7 +694,7 @@ type adminSettingsUpdate struct {
 	BaseURL          *string   `json:"base_url"`
 	ExcludeModels    *[]string `json:"exclude_models"`
 	NewModelsDefault *string   `json:"new_models_default"`
-	ZDR              *bool     `json:"zdr"`
+	ZDR              *string   `json:"zdr"`
 	Host             *string   `json:"host"`
 	Port             *int      `json:"port"`
 	WebUI            *bool     `json:"webui"`
@@ -747,8 +747,13 @@ func handleAdminSettingsPut(cfg *Config, cc *CCClient, pool *AccountPool) http.H
 			cc.SetBaseURL(url)
 		}
 		if body.ZDR != nil {
-			cfg.SetZDR(*body.ZDR)
-			cc.SetZDR(*body.ZDR)
+			mode, ok := normalizeGlobalZDRMode(*body.ZDR)
+			if !ok {
+				writeAdminError(w, r, 400, "zdr must be \"off\", \"on\", or \"passthrough\"")
+				return
+			}
+			cfg.SetZDRMode(mode)
+			cc.SetZDRMode(mode)
 		}
 		if body.AdminPassword != nil {
 			password := strings.TrimSpace(*body.AdminPassword)

@@ -30,7 +30,7 @@ type CCClient struct {
 
 	// baseURLMu guards BaseURL and zdr, which the admin API can update at runtime.
 	baseURLMu sync.RWMutex
-	zdr       bool
+	zdr       string
 }
 
 func NewCCClient(apiKey, baseURL string) *CCClient {
@@ -57,24 +57,28 @@ func (c *CCClient) SetBaseURL(url string) {
 	c.BaseURL = url
 }
 
-func (c *CCClient) ZDREnabled() bool {
+func (c *CCClient) ZDRMode() string {
 	c.baseURLMu.RLock()
 	defer c.baseURLMu.RUnlock()
-	return c.zdr
+	if mode, ok := normalizeGlobalZDRMode(c.zdr); ok {
+		return mode
+	}
+	return ZDROff
 }
 
-func (c *CCClient) SetZDR(enabled bool) {
+func (c *CCClient) SetZDRMode(mode string) {
+	norm, ok := normalizeGlobalZDRMode(mode)
+	if !ok {
+		norm = ZDROff
+	}
 	c.baseURLMu.Lock()
 	defer c.baseURLMu.Unlock()
-	c.zdr = enabled
+	c.zdr = norm
 }
 
 const defaultCmdZdrValue = "1"
 
 func (c *CCClient) effectiveZDR(ctx context.Context, acct *Account) string {
-	if zdr := strings.TrimSpace(cmdZdrFrom(ctx)); zdr != "" {
-		return zdr
-	}
 	if acct != nil {
 		switch acct.ZDRMode() {
 		case ZDROn:
@@ -83,10 +87,14 @@ func (c *CCClient) effectiveZDR(ctx context.Context, acct *Account) string {
 			return ""
 		}
 	}
-	if c.ZDREnabled() {
+	switch c.ZDRMode() {
+	case ZDROn:
 		return defaultCmdZdrValue
+	case ZDRPassthrough:
+		return strings.TrimSpace(cmdZdrFrom(ctx))
+	default:
+		return ""
 	}
-	return ""
 }
 
 func (c *CCClient) pool() *AccountPool {

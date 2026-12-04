@@ -1303,10 +1303,11 @@
               <div class="field">
                 <span class="cap" style="display:block;color:var(--text-dim);font-size:12.5px;margin-bottom:6px" data-i18n="set.zdr">Zero Data Retention (ZDR)</span>
                 <div class="seg compact" id="set-zdr-seg" role="group">
-                  <button type="button" data-val="false" data-i18n="set.zdrOff">Off</button>
-                  <button type="button" data-val="true" data-i18n="set.zdrOn">On</button>
+                  <button type="button" data-val="off" data-i18n="set.zdrOff">Off</button>
+                  <button type="button" data-val="on" data-i18n="set.zdrOn">On</button>
+                  <button type="button" data-val="passthrough" data-i18n="set.zdrPassthrough">Passthrough</button>
                 </div>
-                <div class="field-hint" data-i18n="set.zdrHint">Send X-Cmd-Zdr: 1 to Command Code by default for accounts set to Follow global. Can be overridden per account or by a client X-Cmd-Zdr header.</div>
+                <div class="field-hint" data-i18n="set.zdrHint">Controls X-Cmd-Zdr for accounts set to Follow global: Off omits it, On sends 1, and Passthrough forwards the client's X-Cmd-Zdr header.</div>
               </div>
             </div>
           </div>
@@ -1810,7 +1811,8 @@ const I18N = {
     "set.zdr": "Zero Data Retention (ZDR)",
     "set.zdrOn": "On",
     "set.zdrOff": "Off",
-    "set.zdrHint": "Send X-Cmd-Zdr: 1 to Command Code by default for accounts set to Follow global. Can be overridden per account or by a client X-Cmd-Zdr header.",
+    "set.zdrPassthrough": "Passthrough",
+    "set.zdrHint": "Controls X-Cmd-Zdr for accounts set to Follow global: Off omits it, On sends 1, and Passthrough forwards the client's X-Cmd-Zdr header.",
     "set.listenerTitle": "Service listener",
     "set.listenerDesc": "Requires a service restart to take effect.",
     "set.host": "Host",
@@ -2120,7 +2122,8 @@ const I18N = {
     "set.zdr": "零数据留存 (ZDR)",
     "set.zdrOn": "开",
     "set.zdrOff": "关",
-    "set.zdrHint": "开启后，对设置为「跟随全局」的账号默认向上游发送 X-Cmd-Zdr: 1。可按账号单独覆盖，也可由客户端请求头 X-Cmd-Zdr 覆盖。",
+    "set.zdrPassthrough": "透传",
+    "set.zdrHint": "控制「跟随全局」账号的 X-Cmd-Zdr 行为：关不发送、开强制发送 1、透传则按客户端请求头 X-Cmd-Zdr 原样转发。",
     "set.listenerTitle": "服务监听",
     "set.listenerDesc": "修改后需重启服务方可生效。",
     "set.host": "监听地址",
@@ -2264,7 +2267,7 @@ const state = {
   settingsSaving: false,
   settingsWebUI: true,
   settingsNewModelsDefault: "expose",
-  settingsZDR: false,
+  settingsZDR: "off",
   editingAccount: null,
   editingAccountZDR: "inherit",
   restartFields: [],
@@ -3810,10 +3813,16 @@ function setNewModelsSeg(policy) {
   }
 }
 
-function setZDRSeg(enabled) {
-  state.settingsZDR = Boolean(enabled);
+function normalizeGlobalZDR(v) {
+  if (v === true || v === "true" || v === "on") return "on";
+  if (v === "passthrough") return "passthrough";
+  return "off";
+}
+
+function setZDRSeg(mode) {
+  state.settingsZDR = normalizeGlobalZDR(mode);
   for (const b of document.querySelectorAll("#set-zdr-seg button")) {
-    const active = (b.dataset.val === "true") === state.settingsZDR;
+    const active = b.dataset.val === state.settingsZDR;
     b.classList.toggle("active", active);
     b.setAttribute("aria-pressed", active ? "true" : "false");
   }
@@ -3924,7 +3933,7 @@ async function loadSettings() {
       port: Number(s.port || 0),
       webui: Boolean(s.webui),
       new_models_default: s.new_models_default === "hide" ? "hide" : "expose",
-      zdr: Boolean(s.zdr),
+      zdr: normalizeGlobalZDR(s.zdr),
     };
     state.settingsSnapshot = snap;
     state.settingsLoaded = true;
@@ -3979,7 +3988,7 @@ async function saveSettings() {
       port: Number(s.port || body.port),
       webui: s.webui !== undefined ? Boolean(s.webui) : body.webui,
       new_models_default: (s.new_models_default || body.new_models_default) === "hide" ? "hide" : "expose",
-      zdr: s.zdr !== undefined ? Boolean(s.zdr) : body.zdr,
+      zdr: s.zdr !== undefined ? normalizeGlobalZDR(s.zdr) : body.zdr,
     };
     applySettingsSnapshot(state.settingsSnapshot);
     state.restartFields = r.restart_required || [];
@@ -4157,7 +4166,7 @@ document.addEventListener("click", async e => {
   const newModelsBtn = e.target.closest("#set-new-models-seg button");
   if (newModelsBtn) { setNewModelsSeg(newModelsBtn.dataset.val); updateSettingsDirtyUI(); return; }
   const zdrBtn = e.target.closest("#set-zdr-seg button");
-  if (zdrBtn) { setZDRSeg(zdrBtn.dataset.val === "true"); updateSettingsDirtyUI(); return; }
+  if (zdrBtn) { setZDRSeg(zdrBtn.dataset.val); updateSettingsDirtyUI(); return; }
   const acctZdrBtn = e.target.closest("#acct-edit-zdr-seg button");
   if (acctZdrBtn) { setAccountEditZDRSeg(acctZdrBtn.dataset.val); return; }
 

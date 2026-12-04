@@ -156,7 +156,7 @@ Use the local client key above as the Bearer token for your OpenAI client.
 
 	pool := NewAccountPool(cfg.CommandCode.Accounts)
 	cc := NewCCClientWithPool(pool, cfg.UpstreamBaseURL())
-	cc.SetZDR(cfg.ZDREnabled())
+	cc.SetZDRMode(cfg.ZDRMode())
 	usage := loadUsage()
 
 	if primary := pool.Primary(); primary != nil {

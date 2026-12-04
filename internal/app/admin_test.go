@@ -492,28 +492,55 @@ func TestAdminSettingsZDR(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("GET settings status = %d", resp.StatusCode)
 	}
-	if payload["zdr"] != false {
-		t.Fatalf("initial zdr = %v, want false", payload["zdr"])
+	if payload["zdr"] != "off" {
+		t.Fatalf("initial zdr = %v, want off", payload["zdr"])
 	}
 
 	resp, payload = adminRequest(t, srv, "PUT", "/admin/api/settings", "admin-pass-123",
-		map[string]any{"zdr": true})
+		map[string]any{"zdr": "on"})
 	if resp.StatusCode != 200 {
 		t.Fatalf("PUT settings status = %d", resp.StatusCode)
 	}
 	settingsMap := payload["settings"].(map[string]any)
-	if settingsMap["zdr"] != true {
-		t.Fatalf("updated zdr = %v, want true", settingsMap["zdr"])
+	if settingsMap["zdr"] != "on" {
+		t.Fatalf("updated zdr = %v, want on", settingsMap["zdr"])
 	}
-	if !cfg.ZDREnabled() {
-		t.Fatalf("cfg.ZDREnabled=%v, want true", cfg.ZDREnabled())
+	if cfg.ZDRMode() != ZDROn {
+		t.Fatalf("cfg.ZDRMode()=%q, want %q", cfg.ZDRMode(), ZDROn)
+	}
+
+	resp, payload = adminRequest(t, srv, "PUT", "/admin/api/settings", "admin-pass-123",
+		map[string]any{"zdr": "passthrough"})
+	if resp.StatusCode != 200 {
+		t.Fatalf("PUT passthrough status = %d", resp.StatusCode)
+	}
+	settingsMap = payload["settings"].(map[string]any)
+	if settingsMap["zdr"] != "passthrough" {
+		t.Fatalf("updated zdr = %v, want passthrough", settingsMap["zdr"])
+	}
+	if cfg.ZDRMode() != ZDRPassthrough {
+		t.Fatalf("cfg.ZDRMode()=%q, want %q", cfg.ZDRMode(), ZDRPassthrough)
 	}
 
 	saved, err := loadConfig(configFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !saved.ZDREnabled() {
-		t.Fatal("persisted config zdr = false, want true")
+	if saved.ZDRMode() != ZDRPassthrough {
+		t.Fatalf("persisted config zdr = %q, want %q", saved.ZDRMode(), ZDRPassthrough)
+	}
+
+	// Reject invalid zdr value
+	resp, _ = adminRequest(t, srv, "PUT", "/admin/api/settings", "admin-pass-123",
+		map[string]any{"zdr": "invalid"})
+	if resp.StatusCode != 400 {
+		t.Fatalf("invalid zdr status = %d, want 400", resp.StatusCode)
+	}
+
+	// Backward compatibility with legacy boolean YAML (zdr: true -> on)
+	legacyCfg := &Config{}
+	legacyCfg.CommandCode.ZDR = "true"
+	if legacyCfg.ZDRMode() != ZDROn {
+		t.Fatalf("legacy true ZDRMode() = %q, want %q", legacyCfg.ZDRMode(), ZDROn)
 	}
 }

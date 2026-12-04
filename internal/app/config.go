@@ -44,9 +44,10 @@ const (
 )
 
 const (
-	ZDRInherit = "inherit"
-	ZDROn      = "on"
-	ZDROff     = "off"
+	ZDRInherit     = "inherit"
+	ZDROn          = "on"
+	ZDROff         = "off"
+	ZDRPassthrough = "passthrough"
 )
 
 func normalizeZDRMode(v string) (string, bool) {
@@ -57,6 +58,19 @@ func normalizeZDRMode(v string) (string, bool) {
 		return ZDROn, true
 	case ZDROff:
 		return ZDROff, true
+	default:
+		return "", false
+	}
+}
+
+func normalizeGlobalZDRMode(v string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", ZDROff, "false":
+		return ZDROff, true
+	case ZDROn, "true":
+		return ZDROn, true
+	case ZDRPassthrough:
+		return ZDRPassthrough, true
 	default:
 		return "", false
 	}
@@ -82,7 +96,7 @@ type Config struct {
 		// Accounts on load and cleared on save once accounts exist.
 		APIKey   string          `yaml:"api_key,omitempty"`
 		BaseURL  string          `yaml:"base_url,omitempty"`
-		ZDR      bool            `yaml:"zdr,omitempty"`
+		ZDR      string          `yaml:"zdr,omitempty"`
 		Accounts []AccountConfig `yaml:"accounts,omitempty"`
 	} `yaml:"commandcode"`
 
@@ -232,16 +246,27 @@ func (c *Config) SetUpstreamBaseURL(url string) {
 	c.CommandCode.BaseURL = url
 }
 
-func (c *Config) ZDREnabled() bool {
+func (c *Config) ZDRMode() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.CommandCode.ZDR
+	if mode, ok := normalizeGlobalZDRMode(c.CommandCode.ZDR); ok {
+		return mode
+	}
+	return ZDROff
 }
 
-func (c *Config) SetZDR(enabled bool) {
+func (c *Config) SetZDRMode(mode string) {
+	norm, ok := normalizeGlobalZDRMode(mode)
+	if !ok {
+		norm = ZDROff
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.CommandCode.ZDR = enabled
+	if norm == ZDROff {
+		c.CommandCode.ZDR = ""
+	} else {
+		c.CommandCode.ZDR = norm
+	}
 }
 
 func (c *Config) adminPassword() string {

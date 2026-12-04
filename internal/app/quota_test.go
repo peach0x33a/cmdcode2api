@@ -440,6 +440,109 @@ func TestRefreshAllRefreshesEveryAccount(t *testing.T) {
 	}
 }
 
+func TestRefreshAllSkipsDisabledAccounts(t *testing.T) {
+	redirectUsageFile(t)
+	up := &quotaTestUpstream{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up.record(r)
+		w.Header().Set("Content-Type", "application/json")
+		writeQuotaFixture(w, r)
+	}))
+	defer srv.Close()
+
+	pool := NewAccountPool(nil)
+	on, err := pool.Add("on", "key-on", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	off, err := pool.Add("off", "key-off", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage := &UsageTracker{}
+	svc := NewQuotaService(NewCCClientWithPool(pool, srv.URL), pool, usage)
+
+	if n := svc.RefreshAll(context.Background()); n != 1 {
+		t.Fatalf("RefreshAll returned %d, want 1", n)
+	}
+	if usage.Quota(on.ID) == nil {
+		t.Fatal("enabled account missing snapshot")
+	}
+	if usage.Quota(off.ID) != nil {
+		t.Fatal("disabled account was refreshed")
+	}
+	up.mu.Lock()
+	auths := append([]string(nil), up.auths...)
+	up.mu.Unlock()
+	if len(auths) == 0 {
+		t.Fatal("enabled account was never queried")
+	}
+	for _, auth := range auths {
+		if auth != "Bearer key-on" {
+			t.Fatalf("unexpected upstream request with %q", auth)
+		}
+	}
+}
+
+func TestRefreshAllWithEveryAccountDisabledQueriesNothing(t *testing.T) {
+	redirectUsageFile(t)
+	up := &quotaTestUpstream{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up.record(r)
+		w.Header().Set("Content-Type", "application/json")
+		writeQuotaFixture(w, r)
+	}))
+	defer srv.Close()
+
+	pool := NewAccountPool(nil)
+	off, err := pool.Add("off", "key-off", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage := &UsageTracker{}
+	svc := NewQuotaService(NewCCClientWithPool(pool, srv.URL), pool, usage)
+
+	if n := svc.RefreshAll(context.Background()); n != 0 {
+		t.Fatalf("RefreshAll returned %d, want 0", n)
+	}
+	if got := up.paths(); len(got) != 0 {
+		t.Fatalf("upstream queried for a disabled account: %v", got)
+	}
+	if usage.Quota(off.ID) != nil {
+		t.Fatal("disabled account received a snapshot")
+	}
+}
+
+func TestRefreshAllKeepsDisabledSnapshotUntouched(t *testing.T) {
+	redirectUsageFile(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		writeQuotaFixture(w, r)
+	}))
+	defer srv.Close()
+
+	pool := NewAccountPool(nil)
+	off, err := pool.Add("off", "key-off", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage := &UsageTracker{}
+	stale := time.Now().Add(-time.Hour)
+	usage.SetQuota(off.ID, &QuotaSnapshot{MonthlyCredits: floatPtr(4), LastChecked: &stale})
+	svc := NewQuotaService(NewCCClientWithPool(pool, srv.URL), pool, usage)
+
+	if n := svc.RefreshAll(context.Background()); n != 0 {
+		t.Fatalf("RefreshAll returned %d, want 0", n)
+	}
+	got := usage.Quota(off.ID)
+	if got == nil || got.LastChecked == nil || !got.LastChecked.Equal(stale) {
+		t.Fatalf("disabled account snapshot was rewritten: %+v", got)
+	}
+	if got.MonthlyCredits == nil || *got.MonthlyCredits != 4 {
+		t.Fatalf("disabled account snapshot changed: %+v", got)
+	}
+}
+
 // All worker slots can be busy with a slow refresh; a caller with a done
 // context (an aborted admin request, a shutting-down server) must not queue
 // behind them.

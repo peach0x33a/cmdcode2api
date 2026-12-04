@@ -614,11 +614,20 @@ func (s *QuotaService) RefreshAsync(acct *Account) {
 	}()
 }
 
-// RefreshAll refreshes every account, at most quotaRefreshWorkers in flight.
+// RefreshAll refreshes every enabled account, at most quotaRefreshWorkers in
+// flight, and returns how many accounts were refreshed. Disabled accounts are
+// skipped: they do not participate in routing and must not spend upstream
+// quota requests. Admin-triggered refreshes use RefreshAllAsync, which still
+// covers every account.
 func (s *QuotaService) RefreshAll(ctx context.Context) int {
-	accounts := s.pool.List()
+	var enabled []*Account
+	for _, acct := range s.pool.List() {
+		if acct.Enabled {
+			enabled = append(enabled, acct)
+		}
+	}
 	var wg sync.WaitGroup
-	for _, acct := range accounts {
+	for _, acct := range enabled {
 		wg.Add(1)
 		go func(a *Account) {
 			defer wg.Done()
@@ -626,7 +635,7 @@ func (s *QuotaService) RefreshAll(ctx context.Context) int {
 		}(acct)
 	}
 	wg.Wait()
-	return len(accounts)
+	return len(enabled)
 }
 
 // RefreshAllAsync queues a background refresh for every account and returns

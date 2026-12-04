@@ -214,7 +214,7 @@ http://localhost:11434/webui
 - 账号页提供单账号「刷新额度」与「刷新全部额度」按钮（后者立即返回，后台刷新）。
 - 每张卡片带可折叠的**提升额度**跟踪器。Command Code 按模型公布月度额度（官方「提升用量」活动），但都从同一个积分池扣费，因此不同模型的「每积分对应多少美元」并不相同。表格列出每个提升模型的官方额度、相对积分池的倍率，以及按账号剩余积分换算的剩余美元额度；摘要行还给出 5 小时 / 本周窗口的估算。额度表从 [commandcode-catalog](https://github.com/peach0x33a/commandcode-catalog) 同步到 `internal/app/allowances.json`（用 `go generate ./internal/app` 刷新）并内嵌进二进制，不联网、无需配置。这些美元数字都是**估算**（标 `est`），积分数字仍然权威；Provider、Ultra、Max 等没有公开逐模型额度表的套餐不显示该跟踪器。
 
-额度会在启动后不久自动刷新一次，之后每 5 分钟刷新一次，快照缓存在 `usage.json` 中，重启后仍然保留。查询失败时保留上一次成功的数据，只更新错误与查询时间。接口路径取自
+额度会在启动后不久自动刷新一次，之后每 5 分钟刷新一次，快照缓存在 `usage.json` 中，重启后仍然保留。被禁用的账号（`enabled: false`）不参与定时刷新，但其最后一次成功的快照会保留，手动刷新接口对它们照常生效。查询失败时保留上一次成功的数据，只更新错误与查询时间。接口路径取自
 [commandcode-usage](https://github.com/MAXeaglet/commandcode-usage)，属未公开接口，解析层兼容字段漂移（camelCase / snake_case、秒 / 毫秒 / ISO 时间、顶层或 `data` 嵌套）。
 
 ### 管理 API

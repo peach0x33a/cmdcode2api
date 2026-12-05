@@ -338,17 +338,20 @@ func shouldFailover(err error) bool {
 }
 
 // setCCHeaders applies the headers the official Command Code CLI sends. Both
-// the generation path and the quota path go through it so the client identity
-// stays identical across every upstream call.
+// the generation path and the quota/models paths go through it so the client
+// identity stays identical across every upstream call.
 func setCCHeaders(h http.Header, apiKey string) {
 	h.Set("Authorization", "Bearer "+apiKey)
+	h.Set("User-Agent", ccUserAgent)
 	h.Set("x-command-code-version", ccCLIVersion)
 	h.Set("x-cli-environment", ccCLIEnvironment)
-	h.Set("User-Agent", ccUserAgent)
+	h.Set("x-project-slug", ccProjectSlug)
+	h.Set("x-taste-learning", ccTasteLearning)
+	h.Set("x-session-id", ccSessionID)
 }
 
 func (c *CCClient) doSend(ctx context.Context, body []byte, apiKey, zdr string) (*http.Response, error) {
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.BaseURLValue()+"/alpha/generate", bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.BaseURLValue()+"/v1/generate", bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
@@ -418,12 +421,11 @@ func decodeSSEEvent(payload string) (CCStreamEvent, error) {
 }
 
 // ccCLIVersion is reported as x-command-code-version on every upstream request.
-// Command Code does not currently reject stale values (nor a missing header),
-// but the field identifies the client on their side, so keep it close to the
-// command-code release the wire format below was verified against.
-// Last verified against command-code 1.54.2 (/alpha/generate, tool-call and
-// reasoning events, /alpha/whoami, /alpha/billing/* and /alpha/usage/summary).
-const ccCLIVersion = "1.54.2"
+// Keep it aligned with the command-code release the wire format below was
+// verified against.
+// Last verified against command-code 1.95.0 (/v1/generate, tool-call and
+// reasoning events, /v1/whoami, /v1/billing/* and /v1/usage/summary).
+const ccCLIVersion = "1.95.0"
 
 // ccCLIEnvironment mirrors the official CLI's x-cli-environment value.
 const ccCLIEnvironment = "production"
@@ -432,6 +434,26 @@ const ccCLIEnvironment = "production"
 // The upstream keys its request handling off the CLI headers, so staying
 // identical to the real client is safer than advertising ourselves.
 const ccUserAgent = "cli"
+
+// ccProjectSlug and ccTasteLearning match the required auth headers sent by
+// command-code's buildCommandAuthHeaders.
+const (
+	ccProjectSlug   = "workspace"
+	ccTasteLearning = "false"
+)
+
+// ccSessionID is a process-lifetime UUID v4 sent as x-session-id, matching the
+// official CLI's per-session identifier.
+var ccSessionID = randomUUID()
+
+// ccPlatform returns the Node.js process.platform string (darwin, linux, win32)
+// that command-code reports in config.environment.
+func ccPlatform() string {
+	if runtime.GOOS == "windows" {
+		return "win32"
+	}
+	return runtime.GOOS
+}
 
 type streamEndKind uint8
 
@@ -609,13 +631,80 @@ func normalizeReasoningEffort(value string) (string, error) {
 	}
 }
 
+func validateTemperature(temp *float64) error {
+	if temp == nil {
+		return nil
+	}
+	v := *temp
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 2 {
+		return &invalidRequestError{message: fmt.Sprintf("temperature must be between 0 and 2, got %v", v)}
+	}
+	return nil
+}
+
+// applyToolChoice adapts OpenAI tool_choice to Command Code's wire tools list.
+// Command Code /v1/generate does not expose a native tool_choice field, so
+// "none" clears tools, a named function narrows tools to that declaration, and
+// "auto"/"required" keep the full list.
+func applyToolChoice(tools []CCTool, raw json.RawMessage) ([]CCTool, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return tools, nil
+	}
+
+	var mode string
+	if err := json.Unmarshal(trimmed, &mode); err == nil {
+		switch strings.ToLower(strings.TrimSpace(mode)) {
+		case "auto", "required":
+			return tools, nil
+		case "none":
+			return []CCTool{}, nil
+		default:
+			return nil, &invalidRequestError{message: fmt.Sprintf("unsupported tool_choice %q (use one of: auto, none, required, or a function object)", mode)}
+		}
+	}
+
+	var obj struct {
+		Type     string `json:"type"`
+		Function *struct {
+			Name string `json:"name"`
+		} `json:"function"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return nil, &invalidRequestError{message: "tool_choice must be a string or object"}
+	}
+	if obj.Type != "function" {
+		return nil, &invalidRequestError{message: fmt.Sprintf("unsupported tool_choice type %q", obj.Type)}
+	}
+	target := strings.TrimSpace(obj.Name)
+	if obj.Function != nil && strings.TrimSpace(obj.Function.Name) != "" {
+		target = strings.TrimSpace(obj.Function.Name)
+	}
+	if target == "" {
+		return nil, &invalidRequestError{message: "tool_choice function requires a non-empty name"}
+	}
+	for _, t := range tools {
+		if t.Name == target {
+			return []CCTool{t}, nil
+		}
+	}
+	return nil, &invalidRequestError{message: fmt.Sprintf("tool_choice references unknown tool %q", target)}
+}
+
 func openAIToCC(req *ChatRequest) (CCRequest, error) {
-	tools := toolsToCC(req.Tools)
+	tools, err := applyToolChoice(toolsToCC(req.Tools), req.ToolChoice)
+	if err != nil {
+		return CCRequest{}, err
+	}
 	msgs, err := messagesToCC(req.Messages)
 	if err != nil {
 		return CCRequest{}, err
 	}
 	system := extractSystem(req.Messages)
+	if err := validateTemperature(req.Temperature); err != nil {
+		return CCRequest{}, err
+	}
 	effort, err := normalizeReasoningEffort(req.ReasoningEffort)
 	if err != nil {
 		return CCRequest{}, err
@@ -625,12 +714,12 @@ func openAIToCC(req *ChatRequest) (CCRequest, error) {
 		Config: CCConfig{
 			WorkingDir:    "/",
 			Date:          time.Now().Format("2006-01-02"),
-			Environment:   fmt.Sprintf("%s-%s, Go proxy", runtime.GOOS, runtime.GOARCH),
+			Environment:   ccPlatform(),
 			Structure:     []string{},
 			RecentCommits: []any{},
 		},
-		Memory:         "",
-		Taste:          "",
+		Memory:         nil,
+		Taste:          nil,
 		Skills:         nil,
 		PermissionMode: "standard",
 		Params: CCParams{
@@ -640,6 +729,7 @@ func openAIToCC(req *ChatRequest) (CCRequest, error) {
 			System:          system,
 			MaxTokens:       req.OutputTokenBudget(),
 			Stream:          true, // CC API 只支持流式
+			Temperature:     req.Temperature,
 			ReasoningEffort: effort,
 		},
 	}
@@ -749,12 +839,9 @@ func contentToCC(m Message) ([]CCPart, error) {
 				return nil, &invalidRequestError{message: err.Error()}
 			}
 			parts = append(parts, CCPart{
-				Type: "image",
-				Source: map[string]any{
-					"type":       "base64",
-					"media_type": mediaType,
-					"data":       data,
-				},
+				Type:     "image",
+				Image:    "data:" + mediaType + ";base64," + data,
+				MimeType: mediaType,
 			})
 		default:
 			return nil, &invalidRequestError{message: fmt.Sprintf("unsupported message content type %q", part.Type)}
@@ -821,7 +908,6 @@ func toolsToCC(tools []Tool) []CCTool {
 			schema = map[string]any{"type": "object", "properties": map[string]any{}}
 		}
 		out = append(out, CCTool{
-			Type:        "function",
 			Name:        t.Function.Name,
 			Description: t.Function.Description,
 			InputSchema: schema,

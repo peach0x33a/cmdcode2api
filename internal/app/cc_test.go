@@ -274,7 +274,7 @@ func TestMarshaledCCRequestUsesExactStructuredHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"config":{"workingDir":"/","date":"2026-01-02","environment":"test","structure":[],"isGitRepo":false,"currentBranch":"","mainBranch":"","gitStatus":"","recentCommits":[]},"memory":"","taste":"","skills":null,"permissionMode":"standard","params":{"model":"m","messages":[{"role":"assistant","content":[{"type":"reasoning","text":"think"},{"type":"text","text":"calling"},{"type":"tool-call","toolCallId":"call-1","toolName":"lookup","input":{"id":12345678901234567890}}]},{"role":"tool","content":[{"type":"tool-result","toolCallId":"call-1","toolName":"lookup","output":{"type":"text","value":"ok"}}]}],"tools":[],"system":"system","max_tokens":64000,"stream":true}}`
+	want := `{"config":{"workingDir":"/","date":"2026-01-02","environment":"test","structure":[],"isGitRepo":false,"currentBranch":"","mainBranch":"","gitStatus":"","recentCommits":[]},"memory":null,"taste":null,"skills":null,"permissionMode":"standard","params":{"model":"m","messages":[{"role":"assistant","content":[{"type":"reasoning","text":"think"},{"type":"text","text":"calling"},{"type":"tool-call","toolCallId":"call-1","toolName":"lookup","input":{"id":12345678901234567890}}]},{"role":"tool","content":[{"type":"tool-result","toolCallId":"call-1","toolName":"lookup","output":{"type":"text","value":"ok"}}]}],"tools":[],"system":"system","max_tokens":64000,"stream":true}}`
 	if string(encoded) != want {
 		t.Fatalf("CCRequest wire JSON changed:\n got: %s\nwant: %s", encoded, want)
 	}
@@ -496,8 +496,10 @@ func TestParseStreamEventsRejectsMalformedData(t *testing.T) {
 // the upstream sees two different clients under one API key.
 func TestUpstreamClientIdentityHeaders(t *testing.T) {
 	var got http.Header
+	var gotPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = r.Header.Clone()
+		gotPath = r.URL.Path
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write([]byte("data: [DONE]\n\n"))
 	}))
@@ -514,9 +516,16 @@ func TestUpstreamClientIdentityHeaders(t *testing.T) {
 	}
 	resp.Body.Close()
 
+	if gotPath != "/v1/generate" {
+		t.Errorf("path = %q, want /v1/generate", gotPath)
+	}
+
 	want := map[string]string{
 		"x-command-code-version": ccCLIVersion,
 		"x-cli-environment":      ccCLIEnvironment,
+		"x-project-slug":         ccProjectSlug,
+		"x-taste-learning":       ccTasteLearning,
+		"x-session-id":           ccSessionID,
 		"User-Agent":             ccUserAgent,
 		"Authorization":          "Bearer cc-key",
 	}
@@ -530,6 +539,164 @@ func TestUpstreamClientIdentityHeaders(t *testing.T) {
 	// than drifting arbitrarily; keep it parseable as a dotted version.
 	if !strings.Contains(ccCLIVersion, ".") {
 		t.Errorf("ccCLIVersion = %q, want a dotted version", ccCLIVersion)
+	}
+	if len(ccSessionID) != 36 || strings.Count(ccSessionID, "-") != 4 {
+		t.Errorf("ccSessionID = %q, want UUID v4 format", ccSessionID)
+	}
+}
+
+func TestOpenAIToCCTemperature(t *testing.T) {
+	zero := 0.0
+	mid := 0.7
+	max := 2.0
+	neg := -0.1
+	tooHigh := 2.5
+
+	for _, tt := range []struct {
+		name    string
+		temp    *float64
+		want    *float64
+		wantErr bool
+	}{
+		{name: "omitted", temp: nil, want: nil},
+		{name: "zero preserved", temp: &zero, want: &zero},
+		{name: "mid", temp: &mid, want: &mid},
+		{name: "max", temp: &max, want: &max},
+		{name: "negative rejected", temp: &neg, wantErr: true},
+		{name: "above 2 rejected", temp: &tooHigh, wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := openAIToCC(&ChatRequest{
+				Model:       "m",
+				Messages:    []Message{{Role: "user", Content: TextContent("hi")}},
+				Temperature: tt.temp,
+			})
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("expected error, got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			raw, err := json.Marshal(got.Params)
+			if err != nil {
+				t.Fatalf("marshal params: %v", err)
+			}
+			var decoded map[string]any
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				t.Fatalf("unmarshal params: %v", err)
+			}
+			if tt.want == nil {
+				if _, ok := decoded["temperature"]; ok {
+					t.Fatalf("expected temperature omitted, got %s", raw)
+				}
+				return
+			}
+			v, ok := decoded["temperature"].(float64)
+			if !ok || v != *tt.want {
+				t.Fatalf("wire temperature = %v (ok=%v), want %v", decoded["temperature"], ok, *tt.want)
+			}
+		})
+	}
+}
+
+func TestOpenAIToCCToolChoiceAndWireFormat(t *testing.T) {
+	tools := []Tool{
+		{Type: "function", Function: ToolFunction{Name: "read_file", Description: "read", Parameters: map[string]any{"type": "object"}}},
+		{Type: "function", Function: ToolFunction{Name: "write_file", Description: "write"}},
+	}
+
+	t.Run("none clears tools", func(t *testing.T) {
+		got, err := openAIToCC(&ChatRequest{
+			Model:      "m",
+			Messages:   []Message{{Role: "user", Content: TextContent("hi")}},
+			Tools:      tools,
+			ToolChoice: json.RawMessage(`"none"`),
+		})
+		if err != nil {
+			t.Fatalf("openAIToCC: %v", err)
+		}
+		if len(got.Params.Tools) != 0 {
+			t.Fatalf("tools = %#v, want empty", got.Params.Tools)
+		}
+	})
+
+	t.Run("named function narrows tools and omits type field", func(t *testing.T) {
+		got, err := openAIToCC(&ChatRequest{
+			Model:      "m",
+			Messages:   []Message{{Role: "user", Content: TextContent("hi")}},
+			Tools:      tools,
+			ToolChoice: json.RawMessage(`{"type":"function","function":{"name":"write_file"}}`),
+		})
+		if err != nil {
+			t.Fatalf("openAIToCC: %v", err)
+		}
+		if len(got.Params.Tools) != 1 || got.Params.Tools[0].Name != "write_file" {
+			t.Fatalf("tools = %#v, want only write_file", got.Params.Tools)
+		}
+		raw, _ := json.Marshal(got.Params.Tools[0])
+		var decoded map[string]any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("unmarshal tool: %v", err)
+		}
+		if _, hasType := decoded["type"]; hasType {
+			t.Fatalf("tool wire JSON should omit top-level type field to match official CLI: %s", raw)
+		}
+	})
+
+	t.Run("unknown function rejected", func(t *testing.T) {
+		_, err := openAIToCC(&ChatRequest{
+			Model:      "m",
+			Messages:   []Message{{Role: "user", Content: TextContent("hi")}},
+			Tools:      tools,
+			ToolChoice: json.RawMessage(`{"type":"function","function":{"name":"missing"}}`),
+		})
+		if err == nil {
+			t.Fatal("expected error for unknown tool_choice function")
+		}
+	})
+
+	t.Run("unsupported mode rejected", func(t *testing.T) {
+		_, err := openAIToCC(&ChatRequest{
+			Model:      "m",
+			Messages:   []Message{{Role: "user", Content: TextContent("hi")}},
+			Tools:      tools,
+			ToolChoice: json.RawMessage(`"bogus"`),
+		})
+		if err == nil {
+			t.Fatal("expected error for unsupported tool_choice mode")
+		}
+	})
+}
+
+func TestOpenAIToCCImageAndEnvironmentWireFormat(t *testing.T) {
+	const dataURL = "data:image/png;base64,QUJD"
+	got, err := openAIToCC(&ChatRequest{
+		Model: "m",
+		Messages: []Message{{
+			Role: "user",
+			Content: MessageContent{parts: []ContentPart{
+				{Type: "image_url", ImageURL: &ImageURL{URL: dataURL}},
+			}},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("openAIToCC: %v", err)
+	}
+	if strings.Contains(got.Config.Environment, "Go proxy") {
+		t.Fatalf("config.environment leaked proxy identity: %q", got.Config.Environment)
+	}
+	if got.Memory != nil || got.Taste != nil || got.Skills != nil {
+		t.Fatalf("memory/taste/skills must be nil, got %v/%v/%v", got.Memory, got.Taste, got.Skills)
+	}
+	if len(got.Params.Messages) != 1 || len(got.Params.Messages[0].Content) != 1 {
+		t.Fatalf("unexpected messages: %#v", got.Params.Messages)
+	}
+	part := got.Params.Messages[0].Content[0]
+	if part.Type != "image" || part.Image != dataURL || part.MimeType != "image/png" {
+		t.Fatalf("image wire part = %#v, want official {type:image, image:%q, mimeType:image/png}", part, dataURL)
 	}
 }
 

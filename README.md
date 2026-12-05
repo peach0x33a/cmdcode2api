@@ -299,6 +299,8 @@ deepseek-ai/deepseek-v4-flash       ✗ wrong provider prefix
 
 **Reasoning effort:** `reasoning_effort` is forwarded to Command Code as `params.reasoning_effort`. Accepted values are `off`, `low`, `medium`, `high`, `xhigh`, and `max`; `none` maps to `off` and `minimal` maps to `low`. Omitting the field leaves the upstream model/provider default in effect. Unsupported values return `400 invalid_request_error`. Each chat request logs a `[CHAT] model=... reasoning_effort=...` line; aliases show the forwarded value plus the original spelling.
 
+**Sampling & tool choice:** `temperature` (in `[0, 2]`, including `0`) is forwarded to Command Code as `params.temperature` when provided, and omitted otherwise; out-of-range values return `400 invalid_request_error`. `tool_choice` supports `"auto"`, `"required"`, `"none"` (clears forwarded tools), and `{"type":"function","function":{"name":"..."}}` (narrows forwarded tools to the named function); unknown tools or unsupported values return `400 invalid_request_error`.
+
 **Images:** the gateway accepts several image shapes and converts them to Command Code image blocks:
 
 - `{"type":"image_url","image_url":{"url":"data:image/...;base64,..."}}` — standard OpenAI

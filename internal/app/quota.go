@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-// Command Code exposes quota data through its undocumented /alpha/* endpoints.
+// Command Code exposes quota data through its /v1/* endpoints.
 // Every shape below tolerates the field drift documented by the community
 // commandcode-usage project: camelCase or snake_case keys, epoch seconds,
 // epoch milliseconds, or ISO timestamps, and either a flat response or one
@@ -51,7 +51,7 @@ type QuotaPlan struct {
 	PendingPhase       string     `json:"pending_phase,omitempty"`
 }
 
-// QuotaUsage is the billing-period aggregate from /alpha/usage/summary.
+// QuotaUsage is the billing-period aggregate from /v1/usage/summary.
 type QuotaUsage struct {
 	TotalCount     int64    `json:"total_count"`
 	TotalCost      float64  `json:"total_cost"`
@@ -411,7 +411,7 @@ func quotaKeyRejected(err error) bool {
 	return false
 }
 
-// fetchQuotaSnapshot queries the undocumented /alpha endpoints for one key.
+// fetchQuotaSnapshot queries the /v1 quota endpoints for one key.
 // Partial failures are recorded in the snapshot's Failures and the successful
 // parts are kept; the query only fails when the key is rejected or no endpoint
 // returned usable data.
@@ -422,7 +422,7 @@ func fetchQuotaSnapshot(ctx context.Context, client *http.Client, baseURL, apiKe
 
 	// 1. whoami → org id for the subscriptions query.
 	orgID := ""
-	if who, err := quotaGet(ctx, client, base+"/alpha/whoami", apiKey); err != nil {
+	if who, err := quotaGet(ctx, client, base+"/v1/whoami", apiKey); err != nil {
 		if quotaKeyRejected(err) {
 			return nil, fmt.Errorf("API key rejected: %v", err)
 		}
@@ -437,7 +437,7 @@ func fetchQuotaSnapshot(ctx context.Context, client *http.Client, baseURL, apiKe
 
 	// 2. billing/credits → balances + rolling windows.
 	planIDFallback := ""
-	if creditsResp, err := quotaGet(ctx, client, base+"/alpha/billing/credits", apiKey); err != nil {
+	if creditsResp, err := quotaGet(ctx, client, base+"/v1/billing/credits", apiKey); err != nil {
 		failures = append(failures, "billing/credits: "+err.Error())
 	} else {
 		root := creditsResp
@@ -469,7 +469,7 @@ func fetchQuotaSnapshot(ctx context.Context, client *http.Client, baseURL, apiKe
 	}
 
 	// 3. billing/subscriptions → plan + billing period.
-	subURL := base + "/alpha/billing/subscriptions"
+	subURL := base + "/v1/billing/subscriptions"
 	if orgID != "" {
 		subURL += "?orgId=" + url.QueryEscape(orgID)
 	}
@@ -493,7 +493,7 @@ func fetchQuotaSnapshot(ctx context.Context, client *http.Client, baseURL, apiKe
 	}
 
 	// 4. usage/summary → billing-period aggregates.
-	if usageResp, err := quotaGet(ctx, client, base+"/alpha/usage/summary", apiKey); err != nil {
+	if usageResp, err := quotaGet(ctx, client, base+"/v1/usage/summary", apiKey); err != nil {
 		failures = append(failures, "usage/summary: "+err.Error())
 	} else {
 		root := usageResp

@@ -299,6 +299,8 @@ deepseek-ai/deepseek-v4-flash       ✗ provider 前缀错误
 
 **思考等级**：`reasoning_effort` 会转发为 Command Code 的 `params.reasoning_effort`。可取值：`off`、`low`、`medium`、`high`、`xhigh`、`max`；`none` 映射为 `off`，`minimal` 映射为 `low`。省略该字段时沿用上游模型/服务商的默认等级。不支持的值返回 `400 invalid_request_error`。每个聊天请求会记录一行 `[CHAT] model=... reasoning_effort=...` 日志；别名会同时显示转发值和原始写法。
 
+**采样与工具选择**：`temperature`（范围 `[0, 2]`，包含 `0`）在传入时会转发为 `params.temperature`，未传时省略，越界值返回 `400 invalid_request_error`。`tool_choice` 支持 `"auto"`、`"required"`、`"none"`（清空转发的工具列表）以及 `{"type":"function","function":{"name":"..."}}`（仅转发指定名称的工具）；未定义工具名或不支持的值返回 `400 invalid_request_error`。
+
 **图片**：网关接受多种图片形态，并转换为 Command Code 图片块：
 
 - `{"type":"image_url","image_url":{"url":"data:image/...;base64,..."}}` —— 标准 OpenAI

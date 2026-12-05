@@ -21,8 +21,10 @@ type ChatRequest struct {
 	// the caller's budget and cut tool arguments off at the default.
 	MaxTokens           int            `json:"max_tokens,omitempty"`
 	MaxCompletionTokens int            `json:"max_completion_tokens,omitempty"`
-	Tools               []Tool         `json:"tools,omitempty"`
-	StreamOptions       *StreamOptions `json:"stream_options,omitempty"`
+	Tools               []Tool          `json:"tools,omitempty"`
+	ToolChoice          json.RawMessage `json:"tool_choice,omitempty"`
+	Temperature         *float64        `json:"temperature,omitempty"`
+	StreamOptions       *StreamOptions  `json:"stream_options,omitempty"`
 	// ReasoningEffort is the OpenAI thinking level. It is forwarded to
 	// Command Code as params.reasoning_effort. Empty means the caller did not
 	// choose a level, so the upstream model/provider default applies.
@@ -370,8 +372,8 @@ type CCProviderModelList struct {
 
 type CCRequest struct {
 	Config         CCConfig `json:"config"`
-	Memory         string   `json:"memory"`
-	Taste          string   `json:"taste"`
+	Memory         any      `json:"memory"`
+	Taste          any      `json:"taste"`
 	Skills         any      `json:"skills"`
 	PermissionMode string   `json:"permissionMode"`
 	Params         CCParams `json:"params"`
@@ -396,6 +398,7 @@ type CCParams struct {
 	System          string   `json:"system,omitempty"`
 	MaxTokens       int      `json:"max_tokens"`
 	Stream          bool     `json:"stream"`
+	Temperature     *float64 `json:"temperature,omitempty"`
 	ReasoningEffort string   `json:"reasoning_effort,omitempty"`
 }
 
@@ -407,7 +410,8 @@ type CCMsg struct {
 type CCPart struct {
 	Type       string          `json:"type"`
 	Text       string          `json:"text,omitempty"`
-	Source     map[string]any  `json:"source,omitempty"`
+	Image      string          `json:"image,omitempty"`
+	MimeType   string          `json:"mimeType,omitempty"`
 	ToolCallID string          `json:"toolCallId,omitempty"`
 	ToolName   string          `json:"toolName,omitempty"`
 	Input      json.RawMessage `json:"input,omitempty"`
@@ -420,7 +424,6 @@ type CCOutput struct {
 }
 
 type CCTool struct {
-	Type        string         `json:"type"`
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
 	InputSchema map[string]any `json:"input_schema,omitempty"`

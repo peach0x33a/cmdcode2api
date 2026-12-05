@@ -20,7 +20,7 @@ func FetchProviderModels(baseURL, apiKey string) {
 		log.Printf("[WARN] fetch models: build request failed: %v (using empty catalog)", err)
 		return
 	}
-	req.Header.Set("Authorization", "Bearer "+apiKey)
+	setCCHeaders(req.Header, apiKey)
 
 	resp, err := client.Do(req)
 	if err != nil {

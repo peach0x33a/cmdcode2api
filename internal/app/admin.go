@@ -634,7 +634,7 @@ func testAccountKey(baseURL, apiKey string) accountTestResult {
 		result.Error = err.Error()
 		return result
 	}
-	req.Header.Set("Authorization", "Bearer "+apiKey)
+	setCCHeaders(req.Header, apiKey)
 
 	start := time.Now()
 	resp, err := client.Do(req)

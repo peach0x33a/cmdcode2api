@@ -112,13 +112,13 @@ func TestFetchQuotaSnapshotHappyPath(t *testing.T) {
 		up.record(r)
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/alpha/whoami":
+		case "/v1/whoami":
 			fmt.Fprint(w, `{"user":{"userName":"alice"},"org":{"id":"org_123"}}`)
-		case "/alpha/billing/credits":
+		case "/v1/billing/credits":
 			fmt.Fprint(w, `{"credits":{"monthlyCredits":12.5,"purchasedCredits":3.25,"freeCredits":1.5,"belowThreshold":true,"creditThreshold":5},"windowLimits":{"limited":true,"exceeded":"weekly","fiveHour":{"used":4,"cap":10,"resetAt":1800000000000},"weekly":{"used":25,"cap":20,"resetAt":1800000000}}}`)
-		case "/alpha/billing/subscriptions":
+		case "/v1/billing/subscriptions":
 			fmt.Fprint(w, `{"data":{"planId":"individual-pro-v1","status":"active","currentPeriodEnd":1767225600000,"cancelAtPeriodEnd":true}}`)
-		case "/alpha/usage/summary":
+		case "/v1/usage/summary":
 			fmt.Fprint(w, `{"data":{"totalCount":42,"totalCost":9.5,"averageCost":0.22,"successRate":0.98,"completedCount":40,"failedCount":2,"totalTokensIn":1000,"totalTokensOut":2000,"totalCredits":8.5,"periodBasis":"billing_period"}}`)
 		default:
 			http.NotFound(w, r)
@@ -164,10 +164,10 @@ func TestFetchQuotaSnapshotHappyPath(t *testing.T) {
 	}
 
 	want := []string{
-		"/alpha/whoami",
-		"/alpha/billing/credits",
-		"/alpha/billing/subscriptions?orgId=org_123",
-		"/alpha/usage/summary",
+		"/v1/whoami",
+		"/v1/billing/credits",
+		"/v1/billing/subscriptions?orgId=org_123",
+		"/v1/usage/summary",
 	}
 	if got := up.paths(); !equalStrings(got, want) {
 		t.Fatalf("requested paths = %v, want %v", got, want)
@@ -194,11 +194,11 @@ func TestFetchQuotaSnapshotKeepsUpstreamWindowCaps(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/alpha/billing/credits":
+		case "/v1/billing/credits":
 			fmt.Fprint(w, `{"credits":{"monthlyCredits":60,"planId":"individual-goat"},"windowLimits":{"limited":true,"fiveHour":{"used":5,"cap":14},"weekly":{"used":35,"cap":35,"exceeded":true}}}`)
-		case "/alpha/billing/subscriptions":
+		case "/v1/billing/subscriptions":
 			fmt.Fprint(w, `{"data":{"planId":"individual-goat","status":"active"}}`)
-		case "/alpha/usage/summary":
+		case "/v1/usage/summary":
 			fmt.Fprint(w, `{"data":{"totalCost":10,"totalCredits":10}}`)
 		default:
 			http.NotFound(w, r)
@@ -232,13 +232,13 @@ func TestFetchQuotaSnapshotSnakeCaseAndNested(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/alpha/whoami":
+		case "/v1/whoami":
 			fmt.Fprint(w, `{"data":{"user":{"userName":"bob"},"org":{"id":"org snake"}}}`)
-		case "/alpha/billing/credits":
+		case "/v1/billing/credits":
 			fmt.Fprint(w, `{"data":{"credits":{"monthly_credits":12.5,"purchased_credits":3,"free_credits":1,"below_threshold":true,"credit_threshold":5,"plan_id":"individual-go"},"window_limits":{"five_hour":{"usage":4,"limit":10,"reset_at":"2030-01-02T03:04:05Z"},"weekly":{"usage":1,"cap_credits":20,"exceeded":"true"}}}}`)
-		case "/alpha/billing/subscriptions":
+		case "/v1/billing/subscriptions":
 			fmt.Fprint(w, `{"subscription":{"plan_id":"unknown-plan","status":"trialing","current_period_end":"2030-02-01T00:00:00Z"}}`)
-		case "/alpha/usage/summary":
+		case "/v1/usage/summary":
 			fmt.Fprint(w, `{"total_count":7,"total_cost":0.7,"success_rate":0.5,"completed_count":3,"failed_count":4,"total_tokens_in":5,"total_tokens_out":6,"total_credits":0.3,"period_basis":"month"}`)
 		default:
 			http.NotFound(w, r)
@@ -276,7 +276,7 @@ func TestFetchQuotaSnapshotPartialFailureKeepsData(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/alpha/billing/credits":
+		case "/v1/billing/credits":
 			fmt.Fprint(w, `{"credits":{"monthlyCredits":7,"purchasedCredits":2,"freeCredits":0,"planId":"individual-max"},"windowLimits":{"fiveHour":{"used":1,"cap":9}}}`)
 		default:
 			http.Error(w, "boom", http.StatusInternalServerError)
@@ -314,7 +314,7 @@ func TestFetchQuotaSnapshotRejectsKeyWithoutFurtherCalls(t *testing.T) {
 	if _, err := fetchQuotaSnapshot(context.Background(), srv.Client(), srv.URL, "cc-bad"); err == nil {
 		t.Fatal("rejected key must fail")
 	}
-	if got := up.paths(); len(got) != 1 || got[0] != "/alpha/whoami" {
+	if got := up.paths(); len(got) != 1 || got[0] != "/v1/whoami" {
 		t.Fatalf("requests after 403 = %v, want only whoami", got)
 	}
 }
@@ -336,9 +336,9 @@ func TestFetchQuotaSnapshotMissingFields(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/alpha/billing/credits":
+		case "/v1/billing/credits":
 			fmt.Fprint(w, `{}`)
-		case "/alpha/usage/summary":
+		case "/v1/usage/summary":
 			fmt.Fprint(w, `{"data":{}}`)
 		default:
 			fmt.Fprint(w, `{}`)
@@ -678,13 +678,13 @@ func (s *quotaUpstreamStub) setFail(v bool) {
 
 func writeQuotaFixture(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
-	case "/alpha/whoami":
+	case "/v1/whoami":
 		fmt.Fprint(w, `{"org":{"id":"org_123"}}`)
-	case "/alpha/billing/credits":
+	case "/v1/billing/credits":
 		fmt.Fprint(w, `{"credits":{"monthlyCredits":12.5,"purchasedCredits":3,"freeCredits":1},"windowLimits":{"fiveHour":{"used":4,"cap":10},"weekly":{"used":25,"cap":20}}}`)
-	case "/alpha/billing/subscriptions":
+	case "/v1/billing/subscriptions":
 		fmt.Fprint(w, `{"data":{"planId":"individual-pro","status":"active","currentPeriodEnd":1767225600000}}`)
-	case "/alpha/usage/summary":
+	case "/v1/usage/summary":
 		fmt.Fprint(w, `{"totalCount":5,"totalCost":1.5,"successRate":1,"totalTokensIn":10,"totalTokensOut":20,"totalCredits":1}`)
 	default:
 		http.NotFound(w, r)
@@ -979,9 +979,9 @@ func TestQuotaRefreshPausesBelowThreshold(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/alpha/billing/credits":
+		case "/v1/billing/credits":
 			fmt.Fprint(w, `{"credits":{"monthlyCredits":4,"planId":"individual-go"},"windowLimits":{"fiveHour":{"used":1,"cap":10},"weekly":{"used":2,"cap":20}}}`)
-		case "/alpha/billing/subscriptions":
+		case "/v1/billing/subscriptions":
 			fmt.Fprint(w, `{"data":{"planId":"individual-go","status":"active"}}`)
 		default:
 			http.NotFound(w, r)

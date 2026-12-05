@@ -1,24 +1,30 @@
 package app
 
 import (
+	"context"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const (
-	oauthPortStart = 5959
-	oauthPortRange = 10
-	studioBaseURL  = "https://commandcode.ai"
-	oauthTimeout   = 10 * time.Minute
+	oauthPortStart            = 5959
+	oauthPortRange            = 10
+	studioBaseURL             = "https://commandcode.ai"
+	oauthTimeout              = 10 * time.Minute
+	maxOAuthCallbackBodyBytes = 10 * 1024
 )
 
 type oauthCallback struct {
@@ -27,6 +33,7 @@ type oauthCallback struct {
 	UserID   string `json:"userId"`
 	UserName string `json:"userName"`
 	KeyName  string `json:"keyName"`
+	Error    string `json:"error,omitempty"`
 }
 
 type OAuthOptions struct {
@@ -46,16 +53,23 @@ type OAuthFlow struct {
 	Port        int
 	State       string
 
-	server     *http.Server // nil in NoLocalListener mode
-	noListener bool
-	resultCh   chan oauthCallback
-	errCh      chan error
-	done       chan struct{}
-	closeOnce  sync.Once
+	server         *http.Server // nil in NoLocalListener mode
+	noListener     bool
+	resultCh       chan oauthCallback
+	errCh          chan error
+	done           chan struct{}
+	closeOnce      sync.Once
+	completeCh     chan struct{}
+	completeOnce   sync.Once
+	cancelCh       chan struct{}
+	cancelOnce     sync.Once
+	redirectIssued atomic.Bool
+	canceled       atomic.Bool
 
-	mu     sync.Mutex
-	result *oauthCallback
-	err    error
+	mu       sync.Mutex
+	accepted bool
+	result   *oauthCallback
+	err      error
 }
 
 // generateState 生成随机 state token 防 CSRF
@@ -100,89 +114,34 @@ func StartOAuthFlow(opts OAuthOptions) (*OAuthFlow, error) {
 		}
 	}
 
-	resultCh := make(chan oauthCallback, 1)
-	errCh := make(chan error, 1)
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
-		// CORS
-		w.Header().Set("Access-Control-Allow-Origin", "https://commandcode.ai")
-		w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-		w.Header().Set("Access-Control-Allow-Private-Network", "true")
-
-		if r.Method == "OPTIONS" {
-			w.WriteHeader(204)
-			return
-		}
-
-		if r.Method != "POST" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(405)
-			json.NewEncoder(w).Encode(map[string]any{
-				"success": false,
-				"error":   "method not allowed",
-			})
-			return
-		}
-
-		var cb oauthCallback
-		if err := json.NewDecoder(r.Body).Decode(&cb); err != nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(400)
-			json.NewEncoder(w).Encode(map[string]any{
-				"success": false,
-				"error":   "invalid JSON",
-			})
-			return
-		}
-
-		// 错误回调
-		if errMsg, _ := r.URL.Query()["error"]; len(errMsg) > 0 {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(200)
-			json.NewEncoder(w).Encode(map[string]any{"success": true})
-			errCh <- fmt.Errorf("authorization canceled: %s", errMsg[0])
-			return
-		}
-
-		if cb.APIKey == "" || cb.State == "" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(400)
-			json.NewEncoder(w).Encode(map[string]any{
-				"success": false,
-				"error":   "api_key and state are required",
-			})
-			return
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(200)
-		json.NewEncoder(w).Encode(map[string]any{"success": true})
-
-		resultCh <- cb
-	})
-
-	server := &http.Server{Handler: mux}
-	go func() {
-		_ = server.Serve(listener) // server 被关闭是正常的
-	}()
-
-	flow, err := newOAuthFlow(opts, server)
+	flow, err := newOAuthFlow(opts, nil)
 	if err != nil {
-		server.Close()
+		_ = listener.Close()
 		return nil, err
 	}
 	flow.Port = listener.Addr().(*net.TCPAddr).Port
 	flow.CallbackURL = opts.CallbackURL
 	if flow.CallbackURL == "" {
-		flow.CallbackURL = fmt.Sprintf("http://localhost:%d/callback", flow.Port)
+		flow.CallbackURL = fmt.Sprintf("http://127.0.0.1:%d/callback", flow.Port)
 	}
 	flow.AuthURL = buildAuthURL(flow.CallbackURL, flow.State)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/callback", handleLocalOAuthCallback(flow))
+	mux.HandleFunc("/callback/complete", handleLocalOAuthComplete(flow))
+
+	server := &http.Server{Handler: mux}
+	server.SetKeepAlivesEnabled(false)
+	flow.server = server
+
 	if err := flow.writeScratchFiles(); err != nil {
+		_ = listener.Close()
 		flow.finish(err)
 		return nil, err
 	}
+	go func() {
+		_ = server.Serve(listener) // server 被关闭是正常的
+	}()
 	return flow, nil
 }
 
@@ -199,12 +158,15 @@ func newOAuthFlow(opts OAuthOptions, server *http.Server) (*OAuthFlow, error) {
 		resultCh:   make(chan oauthCallback, 1),
 		errCh:      make(chan error, 1),
 		done:       make(chan struct{}),
+		completeCh: make(chan struct{}),
+		cancelCh:   make(chan struct{}),
 		noListener: opts.NoLocalListener,
 	}
 	if opts.CallbackURL != "" {
 		flow.CallbackURL = opts.CallbackURL
 		flow.AuthURL = buildAuthURL(opts.CallbackURL, state)
 		if writeErr := flow.writeScratchFiles(); writeErr != nil {
+			cleanupOAuthScratchFiles()
 			return nil, writeErr
 		}
 	}
@@ -212,8 +174,184 @@ func newOAuthFlow(opts OAuthOptions, server *http.Server) (*OAuthFlow, error) {
 }
 
 func buildAuthURL(callbackURL, state string) string {
-	return fmt.Sprintf("%s/studio/auth/cli?callback=%s&state=%s",
-		studioBaseURL, url.QueryEscape(callbackURL), state)
+	return fmt.Sprintf("%s/studio/auth/cli?callback=%s&state=%s&mode=redirect",
+		studioBaseURL, url.QueryEscape(callbackURL), url.QueryEscape(state))
+}
+
+func handleLocalOAuthCallback(flow *OAuthFlow) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		// CORS
+		w.Header().Set("Access-Control-Allow-Origin", "https://commandcode.ai")
+		w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		w.Header().Set("Access-Control-Allow-Private-Network", "true")
+
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		if r.Method != http.MethodPost {
+			writeOAuthCallbackJSON(w, http.StatusMethodNotAllowed, map[string]any{
+				"success": false,
+				"error":   "method not allowed",
+			})
+			return
+		}
+
+		bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, maxOAuthCallbackBodyBytes+1))
+		if err != nil {
+			writeOAuthCallbackJSON(w, http.StatusBadRequest, map[string]any{
+				"success": false,
+				"error":   "failed to read request body",
+			})
+			return
+		}
+		if len(bodyBytes) > maxOAuthCallbackBodyBytes {
+			writeOAuthCallbackJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
+				"success": false,
+				"error":   "request body too large",
+			})
+			return
+		}
+
+		mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		isForm := mediaType == "application/x-www-form-urlencoded"
+
+		var cb oauthCallback
+		if isForm {
+			vals, err := url.ParseQuery(string(bodyBytes))
+			if err != nil {
+				writeOAuthCallbackJSON(w, http.StatusBadRequest, map[string]any{
+					"success": false,
+					"error":   "invalid form payload",
+				})
+				return
+			}
+			cb = oauthCallback{
+				APIKey:   vals.Get("apiKey"),
+				State:    vals.Get("state"),
+				UserID:   vals.Get("userId"),
+				UserName: vals.Get("userName"),
+				KeyName:  vals.Get("keyName"),
+				Error:    vals.Get("error"),
+			}
+		} else {
+			if err := json.Unmarshal(bodyBytes, &cb); err != nil {
+				writeOAuthCallbackJSON(w, http.StatusBadRequest, map[string]any{
+					"success": false,
+					"error":   "invalid JSON",
+				})
+				return
+			}
+		}
+
+		if cb.Error == "" {
+			cb.Error = r.URL.Query().Get("error")
+		}
+		if cb.Error != "" {
+			if cb.State == "" {
+				cb.State = r.URL.Query().Get("state")
+			}
+			if cb.State != "" && subtle.ConstantTimeCompare([]byte(cb.State), []byte(flow.State)) != 1 {
+				writeOAuthCallbackJSON(w, http.StatusForbidden, map[string]any{
+					"success": false,
+					"error":   "state token mismatch",
+				})
+				return
+			}
+			if !flow.claimCallback() {
+				writeOAuthCallbackJSON(w, http.StatusBadRequest, map[string]any{
+					"success": false,
+					"error":   "OAuth flow is no longer pending",
+				})
+				return
+			}
+			if isForm {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Authorization Canceled</title></head><body><h1>Authorization Canceled</h1><p>You may close this window.</p></body></html>")
+			} else {
+				writeOAuthCallbackJSON(w, http.StatusOK, map[string]any{"success": true})
+			}
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			select {
+			case flow.errCh <- fmt.Errorf("authorization canceled: %s", cb.Error):
+			default:
+			}
+			return
+		}
+
+		if cb.State == "" {
+			writeOAuthCallbackJSON(w, http.StatusBadRequest, map[string]any{
+				"success": false,
+				"error":   "api_key and state are required",
+			})
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(cb.State), []byte(flow.State)) != 1 {
+			writeOAuthCallbackJSON(w, http.StatusForbidden, map[string]any{
+				"success": false,
+				"error":   "state token mismatch",
+			})
+			return
+		}
+		if cb.APIKey == "" {
+			writeOAuthCallbackJSON(w, http.StatusBadRequest, map[string]any{
+				"success": false,
+				"error":   "api_key and state are required",
+			})
+			return
+		}
+		if !flow.claimCallback() {
+			writeOAuthCallbackJSON(w, http.StatusBadRequest, map[string]any{
+				"success": false,
+				"error":   "OAuth flow is no longer pending",
+			})
+			return
+		}
+
+		if isForm {
+			flow.redirectIssued.Store(true)
+			http.Redirect(w, r, "/callback/complete", http.StatusSeeOther)
+		} else {
+			writeOAuthCallbackJSON(w, http.StatusOK, map[string]any{"success": true})
+		}
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+
+		select {
+		case flow.resultCh <- cb:
+		default:
+		}
+	}
+}
+
+func handleLocalOAuthComplete(flow *OAuthFlow) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Command Code OAuth Complete</title></head><body><h1>Authorization Complete</h1><p>You may close this window and return to the terminal.</p></body></html>")
+		}
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		flow.markCompletePageServed()
+	}
+}
+
+func writeOAuthCallbackJSON(w http.ResponseWriter, status int, payload map[string]any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
 }
 
 // writeScratchFiles persists the URL/state for background CLI runs.
@@ -280,11 +418,36 @@ func (f *OAuthFlow) Wait(timeout time.Duration) (oauthCallback, error) {
 
 // Cancel aborts a pending flow. It is safe to call at any time.
 func (f *OAuthFlow) Cancel() {
+	f.canceled.Store(true)
+	f.cancelOnce.Do(func() {
+		close(f.cancelCh)
+	})
 	select {
 	case f.errCh <- fmt.Errorf("OAuth flow canceled"):
 	default:
 	}
 	f.finish(nil)
+}
+
+func (f *OAuthFlow) claimCallback() bool {
+	select {
+	case <-f.done:
+		return false
+	default:
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.accepted {
+		return false
+	}
+	f.accepted = true
+	return true
+}
+
+func (f *OAuthFlow) markCompletePageServed() {
+	f.completeOnce.Do(func() {
+		close(f.completeCh)
+	})
 }
 
 // finish marks the flow complete exactly once and releases the listener.
@@ -298,10 +461,38 @@ func (f *OAuthFlow) finish(err error) {
 	}
 	f.closeOnce.Do(func() {
 		close(f.done)
+		cleanupOAuthScratchFiles()
 		if f.server != nil {
-			_ = f.server.Close()
+			if f.redirectIssued.Load() && err == nil && !f.canceled.Load() {
+				go func() {
+					select {
+					case <-f.completeCh:
+					case <-f.cancelCh:
+					case <-time.After(2 * time.Second):
+					}
+					f.shutdownServer()
+				}()
+			} else {
+				f.shutdownServer()
+			}
 		}
 	})
+}
+
+func (f *OAuthFlow) shutdownServer() {
+	if f.server == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if err := f.server.Shutdown(ctx); err != nil {
+		_ = f.server.Close()
+	}
+}
+
+func cleanupOAuthScratchFiles() {
+	_ = os.Remove(".oauth_state")
+	_ = os.Remove(".oauth_url")
 }
 
 // State returns "pending", "success", or "failed" without blocking.

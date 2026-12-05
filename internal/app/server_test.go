@@ -2,10 +2,14 @@ package app
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -301,5 +305,111 @@ func TestRequestClientIPHandlesLoopbackIPv6(t *testing.T) {
 
 	if got := requestClientIP(req); got != "2001:db8::8" {
 		t.Fatalf("client IP = %q, want 2001:db8::8", got)
+	}
+}
+
+func TestWebToolRoutesMountedBehindAuthMiddleware(t *testing.T) {
+	var upstreamPaths []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamPaths = append(upstreamPaths, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true,"path":"`+r.URL.Path+`"}`)
+	}))
+	t.Cleanup(upstream.Close)
+
+	cfg := &Config{APIKey: "client-secret"}
+	pool := NewAccountPool(nil)
+	_, _ = pool.Add("main", "cc-upstream-key", true)
+	cc := NewCCClientWithPool(pool, upstream.URL)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/web-search", handleWebSearch(cc))
+	mux.HandleFunc("POST /v1/web-fetch", handleWebFetch(cc))
+	handler := corsMiddleware(authMiddleware(cfg, nil)(mux))
+
+	// Unauthenticated requests are rejected by authMiddleware.
+	for _, path := range []string{"/v1/web-search", "/v1/web-fetch"} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("unauth POST %s status = %d, want 401", path, rec.Code)
+		}
+	}
+
+	// Authenticated GET is rejected with 405 Method Not Allowed.
+	req := httptest.NewRequest(http.MethodGet, "/v1/web-search", nil)
+	req.Header.Set("Authorization", "Bearer client-secret")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /v1/web-search status = %d, want 405", rec.Code)
+	}
+
+	// Authenticated POST /v1/web-search forwards to upstream /v1/web-search.
+	req = httptest.NewRequest(http.MethodPost, "/v1/web-search", strings.NewReader(`{"query":"golang"}`))
+	req.Header.Set("Authorization", "Bearer client-secret")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /v1/web-search status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Authenticated POST /v1/web-fetch forwards to upstream /v1/web-fetch.
+	req = httptest.NewRequest(http.MethodPost, "/v1/web-fetch", strings.NewReader(`{"url":"https://example.com","format":"markdown"}`))
+	req.Header.Set("Authorization", "Bearer client-secret")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /v1/web-fetch status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+
+	if len(upstreamPaths) != 2 || upstreamPaths[0] != "/v1/web-search" || upstreamPaths[1] != "/v1/web-fetch" {
+		t.Fatalf("upstreamPaths = %v, want [/v1/web-search /v1/web-fetch]", upstreamPaths)
+	}
+}
+
+func TestCatalogRefreshLoopUsesFirstEnabledAccountAndStopsOnCancel(t *testing.T) {
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/provider/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer enabled-key" {
+			t.Errorf("unexpected auth header %q", r.Header.Get("Authorization"))
+		}
+		hits.Add(1)
+		w.Header().Set("ETag", `"v1"`)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"models": []map[string]any{
+				{"id": "deepseek/deepseek-v4-flash"},
+			},
+		})
+	}))
+	t.Cleanup(upstream.Close)
+	t.Cleanup(func() { setModelCatalog(nil) })
+
+	cfg := &Config{}
+	cfg.SetUpstreamBaseURL(upstream.URL)
+	pool := NewAccountPool(nil)
+	_, _ = pool.Add("disabled", "disabled-key", false)
+	_, _ = pool.Add("enabled", "enabled-key", true)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	startCatalogRefreshLoop(ctx, cfg, pool, 15*time.Millisecond)
+
+	deadline := time.Now().Add(time.Second)
+	for hits.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if hits.Load() == 0 {
+		cancel()
+		t.Fatal("expected periodic catalog refresh to hit upstream")
+	}
+	cancel()
+	got := getModelCatalog()
+	if len(got) != 1 || got[0].ID != "deepseek/deepseek-v4-flash" {
+		t.Fatalf("catalog after periodic refresh = %+v", got)
 	}
 }

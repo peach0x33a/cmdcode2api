@@ -74,6 +74,7 @@ type QuotaSnapshot struct {
 	PurchasedCredits *float64     `json:"purchased_credits,omitempty"`
 	FreeCredits      *float64     `json:"free_credits,omitempty"`
 	FiveHour         *QuotaWindow `json:"five_hour,omitempty"`
+	Daily            *QuotaWindow `json:"daily,omitempty"`
 	Weekly           *QuotaWindow `json:"weekly,omitempty"`
 	Limited          bool         `json:"limited,omitempty"`
 	Exceeded         string       `json:"exceeded,omitempty"`
@@ -95,7 +96,32 @@ func (q *QuotaSnapshot) Blocked() bool {
 	if q.Exceeded != "" {
 		return true
 	}
-	return (q.FiveHour != nil && q.FiveHour.Exceeded) || (q.Weekly != nil && q.Weekly.Exceeded)
+	return (q.FiveHour != nil && q.FiveHour.Exceeded) ||
+		(q.Daily != nil && q.Daily.Exceeded) ||
+		(q.Weekly != nil && q.Weekly.Exceeded)
+}
+
+// TotalRemainingCredits returns MonthlyCredits + PurchasedCredits + FreeCredits,
+// treating nil components as 0 when at least one balance is present, or nil if
+// all three balances are unknown.
+func (q *QuotaSnapshot) TotalRemainingCredits() *float64 {
+	if q == nil {
+		return nil
+	}
+	if q.MonthlyCredits == nil && q.PurchasedCredits == nil && q.FreeCredits == nil {
+		return nil
+	}
+	var total float64
+	if q.MonthlyCredits != nil {
+		total += *q.MonthlyCredits
+	}
+	if q.PurchasedCredits != nil {
+		total += *q.PurchasedCredits
+	}
+	if q.FreeCredits != nil {
+		total += *q.FreeCredits
+	}
+	return &total
 }
 
 // ====== plan mapping ======
@@ -113,7 +139,7 @@ type planSpec struct {
 // reported by ID with no monthly cap, so the UI hides the derived monthly bar.
 var knownPlans = map[string]planSpec{
 	"individual-go":       {Name: "Go", MonthlyCredits: 10},
-	"individual-goat":     {Name: "GOAT", MonthlyCredits: 100},
+	"individual-goat":     {Name: "GOAT", MonthlyCredits: 70},
 	"individual-pro":      {Name: "Pro", MonthlyCredits: 30},
 	"individual-pro-v1":   {Name: "Pro", MonthlyCredits: 80},
 	"individual-provider": {Name: "Provider", MonthlyCredits: 15},
@@ -355,7 +381,7 @@ func parseQuotaUsage(raw map[string]any) *QuotaUsage {
 
 func snapshotHasData(q *QuotaSnapshot) bool {
 	return q.MonthlyCredits != nil || q.PurchasedCredits != nil || q.FreeCredits != nil ||
-		q.FiveHour != nil || q.Weekly != nil || q.Plan != nil || q.Usage != nil
+		q.FiveHour != nil || q.Daily != nil || q.Weekly != nil || q.Plan != nil || q.Usage != nil
 }
 
 // ====== upstream queries ======
@@ -422,7 +448,7 @@ func fetchQuotaSnapshot(ctx context.Context, client *http.Client, baseURL, apiKe
 
 	// 1. whoami → org id for the subscriptions query.
 	orgID := ""
-	if who, err := quotaGet(ctx, client, base+"/v1/whoami", apiKey); err != nil {
+	if who, err := quotaGet(ctx, client, base+"/v1/whoami?limits=1", apiKey); err != nil {
 		if quotaKeyRejected(err) {
 			return nil, fmt.Errorf("API key rejected: %v", err)
 		}
@@ -437,7 +463,11 @@ func fetchQuotaSnapshot(ctx context.Context, client *http.Client, baseURL, apiKe
 
 	// 2. billing/credits → balances + rolling windows.
 	planIDFallback := ""
-	if creditsResp, err := quotaGet(ctx, client, base+"/v1/billing/credits", apiKey); err != nil {
+	creditsURL := base + "/v1/billing/credits"
+	if orgID != "" {
+		creditsURL += "?orgId=" + url.QueryEscape(orgID)
+	}
+	if creditsResp, err := quotaGet(ctx, client, creditsURL, apiKey); err != nil {
 		failures = append(failures, "billing/credits: "+err.Error())
 	} else {
 		root := creditsResp
@@ -464,6 +494,7 @@ func fetchQuotaSnapshot(ctx context.Context, client *http.Client, baseURL, apiKe
 			snap.Limited = boolField(windows, "limited")
 			snap.Exceeded = strField(windows, "exceeded")
 			snap.FiveHour = parseQuotaWindow(mapField(windows, "fiveHour", "five_hour", "rolling5h", "5h"))
+			snap.Daily = parseQuotaWindow(mapField(windows, "daily", "day"))
 			snap.Weekly = parseQuotaWindow(mapField(windows, "weekly", "week"))
 		}
 	}
@@ -493,7 +524,18 @@ func fetchQuotaSnapshot(ctx context.Context, client *http.Client, baseURL, apiKe
 	}
 
 	// 4. usage/summary → billing-period aggregates.
-	if usageResp, err := quotaGet(ctx, client, base+"/v1/usage/summary", apiKey); err != nil {
+	summaryParams := url.Values{}
+	if orgID != "" {
+		summaryParams.Set("orgId", orgID)
+	}
+	if snap.Plan != nil && snap.Plan.CurrentPeriodStart != nil {
+		summaryParams.Set("since", snap.Plan.CurrentPeriodStart.UTC().Format(time.RFC3339))
+	}
+	summaryURL := base + "/v1/usage/summary"
+	if encoded := summaryParams.Encode(); encoded != "" {
+		summaryURL += "?" + encoded
+	}
+	if usageResp, err := quotaGet(ctx, client, summaryURL, apiKey); err != nil {
 		failures = append(failures, "usage/summary: "+err.Error())
 	} else {
 		root := usageResp
@@ -569,9 +611,17 @@ func (s *QuotaService) RefreshAccount(ctx context.Context, acct *Account) *Quota
 	snap.LastChecked = &now
 	snap.LastError = ""
 	s.usage.SetQuota(acct.ID, snap)
-	acct.ApplyQuotaThreshold(snap.MonthlyCredits)
+	acct.ApplyQuotaThreshold(snap.TotalRemainingCredits())
 	s.persist()
 	return snap
+}
+
+// Get returns the cached quota snapshot for accountID, or nil if unavailable.
+func (s *QuotaService) Get(accountID string) *QuotaSnapshot {
+	if s == nil || s.usage == nil {
+		return nil
+	}
+	return s.usage.Quota(accountID)
 }
 
 // cloneForQuotaError copies a cached snapshot and stamps it with a failed
@@ -597,7 +647,7 @@ func (s *QuotaService) ApplyCached() {
 	}
 	for _, acct := range s.pool.List() {
 		if snap := s.usage.Quota(acct.ID); snap != nil {
-			acct.ApplyQuotaThreshold(snap.MonthlyCredits)
+			acct.ApplyQuotaThreshold(snap.TotalRemainingCredits())
 		}
 	}
 }

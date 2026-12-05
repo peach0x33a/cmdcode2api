@@ -541,8 +541,8 @@ func TestChatCompletionsPassesXCmdZdrHeader(t *testing.T) {
 	if got == nil {
 		t.Fatal("upstream was not called")
 	}
-	if got.Get("X-Cmd-Zdr") != "secret-zdr-token-123" {
-		t.Fatalf("upstream X-Cmd-Zdr = %q, want secret-zdr-token-123", got.Get("X-Cmd-Zdr"))
+	if got.Get("X-Cmd-Zdr") != "1" {
+		t.Fatalf("upstream X-Cmd-Zdr = %q, want 1", got.Get("X-Cmd-Zdr"))
 	}
 	if len(got.Values("X-Cmd-Zdr")) != 1 {
 		t.Fatalf("upstream X-Cmd-Zdr count = %d, want exactly 1", len(got.Values("X-Cmd-Zdr")))

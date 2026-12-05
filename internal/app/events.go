@@ -34,11 +34,12 @@ type ccEventNormalizer struct {
 	// toolInputOrder makes finish-time provisional cleanup deterministic.
 	toolInputOrder []string
 	toolCalls      toolCallDeduper
-	usage          Usage
-	cacheRead      int
-	cacheWrite     int
-	finished       bool
-	truncated      bool
+	usage              Usage
+	cacheRead          int
+	cacheWrite         int
+	capturedCacheWrite int
+	finished           bool
+	truncated          bool
 }
 
 func newCCEventNormalizer() *ccEventNormalizer {
@@ -52,6 +53,9 @@ func (n *ccEventNormalizer) Consume(ev CCStreamEvent) ([]normalizedCCEvent, erro
 	case "reasoning-delta":
 		return []normalizedCCEvent{{kind: normalizedReasoning, text: streamEventText(ev)}}, nil
 	case "tool-call":
+		if ev.ProviderExecuted {
+			return nil, nil
+		}
 		call, ok, err := toolCallFromEvent(ev)
 		if err != nil {
 			return nil, err
@@ -108,6 +112,9 @@ func (n *ccEventNormalizer) Consume(ev CCStreamEvent) ([]normalizedCCEvent, erro
 		if ev.TotalUsage != nil {
 			n.setUsage(ev.TotalUsage)
 		}
+		if n.cacheWrite == 0 && n.capturedCacheWrite > 0 {
+			n.cacheWrite = n.capturedCacheWrite
+		}
 		// A buffered input without a structured end event is incomplete. Drop it
 		// rather than guessing where its JSON or business content should end.
 		for _, id := range append([]string(nil), n.toolInputOrder...) {
@@ -132,6 +139,24 @@ func (n *ccEventNormalizer) Consume(ev CCStreamEvent) ([]normalizedCCEvent, erro
 		return []normalizedCCEvent{{kind: normalizedTextEnd}}, nil
 	case "reasoning-end":
 		return []normalizedCCEvent{{kind: normalizedReasoningEnd}}, nil
+	case "cache-write-tokens":
+		if ev.CacheWriteTokens > 0 {
+			n.capturedCacheWrite = ev.CacheWriteTokens
+			if n.finished && n.cacheWrite == 0 {
+				n.cacheWrite = ev.CacheWriteTokens
+			}
+		}
+		return nil, nil
+	case "provider-metadata":
+		if tokens := extractEphemeral1hCacheWrite(ev.ProviderMetadata); tokens > 0 {
+			n.capturedCacheWrite = tokens
+			if n.finished && n.cacheWrite == 0 {
+				n.cacheWrite = tokens
+			}
+		}
+		return nil, nil
+	case "abort":
+		return nil, fmt.Errorf("cc stream aborted by upstream")
 	case "error":
 		return nil, fmt.Errorf("cc stream error: %v", ev.Error)
 	default:
@@ -140,7 +165,49 @@ func (n *ccEventNormalizer) Consume(ev CCStreamEvent) ([]normalizedCCEvent, erro
 }
 
 func (n *ccEventNormalizer) Usage() (prompt, completion, cacheRead, cacheWrite int) {
-	return n.usage.PromptTokens, n.usage.CompletionTokens, n.cacheRead, n.cacheWrite
+	cw := n.cacheWrite
+	if cw == 0 && n.capturedCacheWrite > 0 {
+		cw = n.capturedCacheWrite
+	}
+	return n.usage.PromptTokens, n.usage.CompletionTokens, n.cacheRead, cw
+}
+
+func extractEphemeral1hCacheWrite(meta map[string]any) int {
+	if meta == nil {
+		return 0
+	}
+	anthropic, _ := meta["anthropic"].(map[string]any)
+	usage, _ := anthropic["usage"].(map[string]any)
+	creation, _ := usage["cache_creation"].(map[string]any)
+	if creation == nil {
+		return 0
+	}
+	raw, ok := creation["ephemeral_1h_input_tokens"]
+	if !ok || raw == nil {
+		return 0
+	}
+	switch v := raw.(type) {
+	case int:
+		if v > 0 {
+			return v
+		}
+	case int64:
+		if v > 0 {
+			return int(v)
+		}
+	case float64:
+		if v > 0 {
+			return int(v)
+		}
+	case json.Number:
+		if i, err := v.Int64(); err == nil && i > 0 {
+			return int(i)
+		}
+		if f, err := v.Float64(); err == nil && f > 0 {
+			return int(f)
+		}
+	}
+	return 0
 }
 
 func (n *ccEventNormalizer) FinalUsage() (prompt, completion, cacheRead, cacheWrite int) {

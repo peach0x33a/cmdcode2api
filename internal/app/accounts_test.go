@@ -432,3 +432,101 @@ func TestAccountZDRModeRoundTrip(t *testing.T) {
 		t.Fatalf("Config ZDR = [%q %q %q], want [on \"\" off]", cfgList[0].ZDR, cfgList[1].ZDR, cfgList[2].ZDR)
 	}
 }
+
+func TestAccountPoolSkipsDeadAuthAccounts(t *testing.T) {
+	pool := poolWithKeys("key-a", "key-b")
+	dead := pool.Get(accountID("key-a"))
+	for i := 0; i < authErrorThreshold; i++ {
+		dead.RecordFailure(&upstreamAPIError{Status: http.StatusUnauthorized, Message: "bad key"})
+	}
+	if dead.View().Status != "auth_error" {
+		t.Fatalf("status = %q, want auth_error", dead.View().Status)
+	}
+
+	for i := 0; i < 6; i++ {
+		if got := pool.Acquire(); got == nil || got.APIKey != "key-b" {
+			t.Fatalf("Acquire()[%d] = %v, want key-b", i, got)
+		}
+	}
+	order := pool.AcquireOrder("sticky-session")
+	if len(order) != 1 || order[0].APIKey != "key-b" {
+		t.Fatalf("AcquireOrder = %+v, want only key-b", order)
+	}
+
+	// When all accounts have dead auth, both Acquire and AcquireOrder return empty/nil.
+	other := pool.Get(accountID("key-b"))
+	for i := 0; i < authErrorThreshold; i++ {
+		other.RecordFailure(&upstreamAPIError{Status: http.StatusForbidden, Message: "forbidden"})
+	}
+	if got := pool.Acquire(); got != nil {
+		t.Fatalf("Acquire() = %v, want nil when all accounts have auth errors", got)
+	}
+	if order := pool.AcquireOrder("sticky-session"); len(order) != 0 {
+		t.Fatalf("AcquireOrder = %+v, want empty", order)
+	}
+}
+
+func TestAccountPoolSetKeyResetsHealthFields(t *testing.T) {
+	pool := NewAccountPool([]AccountConfig{{Name: "main", APIKey: "old-key", PauseBelowCredits: 5}})
+	oldID := accountID("old-key")
+	acct := pool.Get(oldID)
+
+	for i := 0; i < authErrorThreshold; i++ {
+		acct.RecordFailure(&upstreamAPIError{Status: http.StatusUnauthorized, Message: "revoked"})
+	}
+	acct.RecordFailure(&upstreamAPIError{Status: http.StatusTooManyRequests, RetryAfter: "120", Message: "limited"})
+	acct.ApplyQuotaThreshold(floatPtr(1))
+
+	if !acct.Paused() || !acct.RateLimited(time.Now()) || acct.View().AuthFailures != authErrorThreshold {
+		t.Fatalf("expected unhealthy account before SetKey: %+v", acct.View())
+	}
+
+	newID, err := pool.SetKey(oldID, "brand-new-key")
+	if err != nil {
+		t.Fatalf("SetKey: %v", err)
+	}
+	if newID == oldID {
+		t.Fatal("expected new account ID")
+	}
+
+	view := acct.View()
+	if view.AuthFailures != 0 || view.RateLimited || view.Paused || view.LastError != "" || view.Status != "ok" {
+		t.Fatalf("stale health fields not reset after SetKey: %+v", view)
+	}
+	if got := pool.Acquire(); got == nil || got.ID != newID {
+		t.Fatalf("Acquire() after SetKey = %v, want %s", got, newID)
+	}
+}
+
+func TestRecordFailureParsesRetryAfterHTTPDate(t *testing.T) {
+	a := newAccount("x", "key-date", true, 0)
+	target := time.Now().UTC().Add(45 * time.Second).Truncate(time.Second)
+	a.RecordFailure(&upstreamAPIError{
+		Status:     http.StatusTooManyRequests,
+		RetryAfter: target.Format(http.TimeFormat),
+		Message:    "slow down",
+	})
+
+	a.mu.Lock()
+	until := a.rateLimitedUntil
+	a.mu.Unlock()
+	diff := time.Until(until)
+	if diff < 40*time.Second || diff > 50*time.Second {
+		t.Fatalf("HTTP-date cooldown remaining = %v, want ~45s", diff)
+	}
+
+	// Past HTTP-date falls back to defaultRateLimitCooldown.
+	b := newAccount("y", "key-past", true, 0)
+	past := time.Now().UTC().Add(-10 * time.Second).Format(http.TimeFormat)
+	b.RecordFailure(&upstreamAPIError{
+		Status:     http.StatusTooManyRequests,
+		RetryAfter: past,
+		Message:    "slow down",
+	})
+	b.mu.Lock()
+	bUntil := b.rateLimitedUntil
+	b.mu.Unlock()
+	if bDiff := time.Until(bUntil); bDiff < defaultRateLimitCooldown-5*time.Second {
+		t.Fatalf("past HTTP-date cooldown = %v, want ~%v", bDiff, defaultRateLimitCooldown)
+	}
+}

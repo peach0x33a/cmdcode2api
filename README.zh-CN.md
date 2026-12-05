@@ -6,7 +6,8 @@
 
 ## 功能
 
-- OpenAI 兼容的 `POST /v1/chat/completions`（流式与非流式）与 `GET /v1/models`
+- OpenAI 兼容的 `POST /v1/chat/completions`（流式与非流式）与 `GET /v1/models`（结合配置暴露规则与全启用账号套餐交集过滤，并每 15 分钟通过 ETag/`304` 自动刷新模型目录）
+- `POST /v1/web-search` 与 `POST /v1/web-fetch` 联网工具端点，透传至 Command Code 并支持多账号轮询与故障转移
 - 多 Command Code 账号轮询使用，`401`/`403`/`429`/`5xx` 自动故障转移，含账号级 429 冷却
 - 多客户端密钥，每把密钥独立统计请求与 token 用量
 - Command Code 额度仪表盘：5 小时 / 本周 / 按月估算进度条、余额、套餐与账期，后台每 5 分钟刷新；每个账号带可折叠的「提升额度」跟踪器，依据官方各模型额度表估算提升模型的剩余美元额度
@@ -193,8 +194,8 @@ http://localhost:11434/webui
 各页签：
 
 - **概览**：版本、运行时长、监听地址、用量统计、账号/密钥/模型概览、额度同步汇总（已同步 / 超限 / 低余额账号数、最近刷新时间）
-- **账号**：添加（粘贴 Key；或走 OAuth，浏览器访问不到服务器时粘贴跳转链接）、编辑名称/Key、启用/禁用、连通性测试、刷新额度、删除；展示每账号请求数、tokens、错误、冷却状态、最近错误与额度。OAuth 添加的账号按登录账号名自动命名
-- **模型**：上游模型复选框列表，勾选 = 对外提供（`/v1/models` 可见、可调用），取消勾选 = 隐藏并拒绝调用；本页即 exclude_models 的可视化编辑器，改动即时生效
+- **账号**：添加（粘贴 Key；或走 OAuth，浏览器访问不到服务器时粘贴跳转链接）、编辑名称/Key、启用/禁用、连通性测试、刷新额度、删除；展示每账号请求数、tokens、错误、冷却状态、最近错误、额度与可折叠的「该账号可用模型 (N)」徽章列表。OAuth 添加的账号按登录账号名自动命名
+- **模型**：上游模型复选框列表，展示各模型能力与套餐徽章（`Go`/`Pro`/`Max`/`Ultra`/`Extra`、`Vision`、`Thinking`、`ZDR`、`目录隐藏`），并在启用全账号套餐交集过滤时显示提示横幅与弱化标注；勾选 = 对外提供（`/v1/models` 可见、可调用），取消勾选 = 隐藏并拒绝调用；本页即 exclude_models 的可视化编辑器，改动即时生效
 - **密钥**：新建客户端 API Key、启用/禁用、复制、删除；每把密钥独立用量统计（见[客户端密钥](#客户端密钥)）
 - **设置**：`base_url`（即时生效）、`host`/`port`/`webui`（写盘后重启生效）、修改管理密码（需提供原密码，成功后踢出所有已登录管理会话）
 - **日志**：内存日志环形缓冲（最近 500 行）实时查看
@@ -245,7 +246,7 @@ GET    /admin/api/oauth/status
 POST   /admin/api/oauth/cancel
 ```
 
-`GET /admin/api/accounts` 每个账号带嵌套 `quota` 对象和 `boosted` 对象（`plan`、`pool_credits`、`standard_usd`、`standard_models`、`models[]`：`allowance_usd` / `factor` / `remaining_usd` / `five_hour_usd` / `weekly_usd`，以及额度表来源与抓取日期）；`GET /admin/api/overview` 带 `quotas` 汇总（`synced`、`exceeded`、`low_balance`、`last_checked_at`）。
+`GET /admin/api/accounts` 每个账号带嵌套 `quota` 对象、`boosted` 对象（`plan`、`pool_credits`、`standard_usd`、`standard_models`、`models[]`：`allowance_usd` / `factor` / `remaining_usd` / `five_hour_usd` / `weekly_usd`，以及额度表来源与抓取日期）和按账号套餐/积分计算的 `available_models` / `available_model_count`；`GET /admin/api/models` 为每个模型返回元数据（`category`、`minimum_plan`、`max_output_tokens`、`vision`、`thinking`、`zdr`、`hidden`、`in_plan_intersection`）以及顶层 `plan_intersection_active`、`plan_intersection_count`；`GET /admin/api/overview` 带 `quotas` 汇总（`synced`、`exceeded`、`low_balance`、`last_checked_at`）。
 
 ## HTTP API
 
@@ -281,7 +282,26 @@ POST   /admin/api/oauth/cancel
 
 ### `GET /v1/models`
 
-返回应用 `exclude_models` 过滤后的模型列表，被排除的模型不会出现。上游提供时，每个条目附带 `context_window` 字段（上下文窗口大小）。
+返回过滤后的非隐藏上游模型目录：应用 `exclude_models`/`expose_models` 规则，并与所有已启用账号的套餐/积分可用模型取交集（若尚无启用账号同步到额度/套餐信息，则 fail-open 不过滤）。后台每 15 分钟通过条件请求（`If-None-Match` / `304`）自动刷新目录。上游提供时，每个条目附带 `context_window` 及能力元数据。
+
+### `POST /v1/web-search`
+
+需客户端 Bearer Token 鉴权。将网页搜索请求转发到 Command Code `/v1/web-search`，支持多账号轮询、故障转移以及 `X-Cmd-Zdr`、`X-Session-Id` 请求头透传。
+
+请求体字段：
+
+- `query`（必填，非空字符串）
+- `numResults`（可选整数，`1`–`10`）
+- `allowedDomains`、`blockedDomains`（可选字符串数组）
+
+### `POST /v1/web-fetch`
+
+需客户端 Bearer Token 鉴权。将网页抓取请求转发到 Command Code `/v1/web-fetch`，支持多账号轮询、故障转移以及 `X-Cmd-Zdr`、`X-Session-Id` 请求头透传。
+
+请求体字段：
+
+- `url`（必填，非空字符串）
+- `format`（可选：`"markdown"`、`"text"` 或 `"html"`）
 
 ### `POST /v1/chat/completions`
 
@@ -300,6 +320,8 @@ deepseek-ai/deepseek-v4-flash       ✗ provider 前缀错误
 **思考等级**：`reasoning_effort` 会转发为 Command Code 的 `params.reasoning_effort`。可取值：`off`、`low`、`medium`、`high`、`xhigh`、`max`；`none` 映射为 `off`，`minimal` 映射为 `low`。省略该字段时沿用上游模型/服务商的默认等级。不支持的值返回 `400 invalid_request_error`。每个聊天请求会记录一行 `[CHAT] model=... reasoning_effort=...` 日志；别名会同时显示转发值和原始写法。
 
 **采样与工具选择**：`temperature`（范围 `[0, 2]`，包含 `0`）在传入时会转发为 `params.temperature`，未传时省略，越界值返回 `400 invalid_request_error`。`tool_choice` 支持 `"auto"`、`"required"`、`"none"`（清空转发的工具列表）以及 `{"type":"function","function":{"name":"..."}}`（仅转发指定名称的工具）；未定义工具名或不支持的值返回 `400 invalid_request_error`。
+
+**会话粘滞与提示词缓存**：每个对话会派生一个稳定的 RFC 4122 UUID，同步写入上游请求头 `x-session-id` 与请求体 `threadId`，使同一多轮对话保持粘滞并提升 Prompt Cache 命中率，同时避免并发对话互相串台。优先级：`X-Session-Id` 请求头 → `prompt_cache_key` 请求体字段 → `(model, system, 首条 user 消息)` 确定性哈希。配置多账号时，同一会话会优先路由到同一个上游账号，仅在限流或报错时自动切换下一个健康账号。
 
 **图片**：网关接受多种图片形态，并转换为 Command Code 图片块：
 

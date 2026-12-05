@@ -544,3 +544,57 @@ func TestAdminSettingsZDR(t *testing.T) {
 		t.Fatalf("legacy true ZDRMode() = %q, want %q", legacyCfg.ZDRMode(), ZDROn)
 	}
 }
+
+func TestAdminAccountsIncludesAvailableModels(t *testing.T) {
+	srv, pool, _, _, usage, _ := newAdminTestEnv(t)
+
+	setModelCatalog([]ModelInfo{
+		{ID: "deepseek/deepseek-v4-flash", Category: "opensource"},
+		{ID: "anthropic/claude-sonnet-4-6", Category: "premium"},
+		{ID: "internal/hidden", Category: "opensource", Hidden: true},
+	})
+	t.Cleanup(func() { setModelCatalog(nil) })
+
+	goAcct, _ := pool.Add("go-acct", "cc-go-1", true)
+	proAcct, _ := pool.Add("pro-acct", "cc-pro-1", true)
+	usage.SetQuota(goAcct.ID, &QuotaSnapshot{Plan: &QuotaPlan{PlanID: "individual-go"}})
+	usage.SetQuota(proAcct.ID, &QuotaSnapshot{Plan: &QuotaPlan{PlanID: "individual-pro"}})
+
+	resp, payload := adminRequest(t, srv, "GET", "/admin/api/accounts", "admin-pass-123", nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("GET /admin/api/accounts status = %d", resp.StatusCode)
+	}
+	accounts := payload["accounts"].([]any)
+	byName := map[string]map[string]any{}
+	for _, raw := range accounts {
+		a := raw.(map[string]any)
+		byName[a["name"].(string)] = a
+	}
+
+	goView := byName["go-acct"]
+	if int(goView["available_model_count"].(float64)) != 1 {
+		t.Fatalf("go available_model_count = %v, want 1", goView["available_model_count"])
+	}
+	goModels := goView["available_models"].([]any)
+	if len(goModels) != 1 || goModels[0] != "deepseek/deepseek-v4-flash" {
+		t.Fatalf("go available_models = %v, want [deepseek/deepseek-v4-flash]", goModels)
+	}
+
+	proView := byName["pro-acct"]
+	if int(proView["available_model_count"].(float64)) != 2 {
+		t.Fatalf("pro available_model_count = %v, want 2", proView["available_model_count"])
+	}
+
+	// Single-account PATCH response also includes available_models and available_model_count.
+	resp, patchPayload := adminRequest(t, srv, "PATCH", "/admin/api/accounts/"+goAcct.ID, "admin-pass-123",
+		map[string]any{"name": "go-renamed"})
+	if resp.StatusCode != 200 {
+		t.Fatalf("PATCH status = %d", resp.StatusCode)
+	}
+	if int(patchPayload["available_model_count"].(float64)) != 1 {
+		t.Fatalf("patch available_model_count = %v, want 1", patchPayload["available_model_count"])
+	}
+	if len(patchPayload["available_models"].([]any)) != 1 {
+		t.Fatalf("patch available_models = %v, want len 1", patchPayload["available_models"])
+	}
+}

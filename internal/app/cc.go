@@ -25,6 +25,7 @@ type CCClient struct {
 	// APIKey is only used when Pool is nil (tests / legacy construction).
 	APIKey  string
 	Pool    *AccountPool
+	Quota   *QuotaService
 	BaseURL string
 	Client  *http.Client
 
@@ -91,10 +92,18 @@ func (c *CCClient) effectiveZDR(ctx context.Context, acct *Account) string {
 	case ZDROn:
 		return defaultCmdZdrValue
 	case ZDRPassthrough:
-		return strings.TrimSpace(cmdZdrFrom(ctx))
+		return normalizeClientZDRValue(cmdZdrFrom(ctx))
 	default:
 		return ""
 	}
+}
+
+func normalizeClientZDRValue(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" || v == "0" || strings.EqualFold(v, "false") {
+		return ""
+	}
+	return defaultCmdZdrValue
 }
 
 func (c *CCClient) pool() *AccountPool {
@@ -167,7 +176,7 @@ func normalizeUpstreamError(status int, body []byte, header http.Header) *upstre
 	}
 
 	retryAfter := header.Get("Retry-After")
-	if status == http.StatusTooManyRequests && retryAfter == "" {
+	if (status == http.StatusTooManyRequests || strings.EqualFold(code, "RATE_LIMITED")) && retryAfter == "" {
 		retryAfter = retryAfterFromRateLimit(reset, message, time.Now())
 	}
 	requestID := header.Get("x-request-id")
@@ -239,6 +248,9 @@ func (c *CCClient) Send(ctx context.Context, req *ChatRequest) (*http.Response, 
 		return nil, nil, err
 	}
 
+	sessionID := deriveSessionID(ctx, req, ccReq.Params.Model, ccReq.Params.System)
+	ccReq.ThreadID = sessionID
+
 	body, err := json.Marshal(ccReq)
 	if err != nil {
 		return nil, nil, fmt.Errorf("marshal cc request: %w", err)
@@ -261,21 +273,44 @@ func (c *CCClient) Send(ctx context.Context, req *ChatRequest) (*http.Response, 
 		}
 	}
 
+	candidates := pool.AcquireOrder(sessionID)
+	modelInfo, hasModel := lookupModelInfo(ccReq.Params.Model)
+	if len(candidates) > 0 && hasModel && modelInfo.ZDR != nil && !*modelInfo.ZDR {
+		zdrAllowed := make([]*Account, 0, len(candidates))
+		for _, acct := range candidates {
+			if c.effectiveZDR(ctx, acct) != defaultCmdZdrValue {
+				zdrAllowed = append(zdrAllowed, acct)
+			}
+		}
+		if len(zdrAllowed) == 0 {
+			return nil, nil, &invalidRequestError{message: fmt.Sprintf("model %q does not support zero data retention (ZDR)", ccReq.Params.Model)}
+		}
+		candidates = zdrAllowed
+	}
+	if c.Quota != nil && hasModel && len(candidates) > 0 {
+		quotaAllowed := make([]*Account, 0, len(candidates))
+		for _, acct := range candidates {
+			if ModelAllowedForQuota(modelInfo, c.Quota.Get(acct.ID)) {
+				quotaAllowed = append(quotaAllowed, acct)
+			}
+		}
+		if len(quotaAllowed) > 0 {
+			candidates = quotaAllowed
+		}
+	}
+
 	var lastErr error
 	var lastAcct *Account
-	for attempt := 0; attempt < attempts; attempt++ {
-		acct := pool.Acquire()
-		if acct == nil {
-			// Every enabled account is cooling down from a 429.
-			break
-		}
+	for _, acct := range candidates {
 		lastAcct = acct
-		resp, err := c.doSend(ctx, body, acct.APIKey, c.effectiveZDR(ctx, acct))
+		resp, err := c.doSend(ctx, body, acct.APIKey, c.effectiveZDR(ctx, acct), sessionID)
 		if err == nil {
 			acct.RecordSuccess()
 			return resp, acct, nil
 		}
-		acct.RecordFailure(err)
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			acct.RecordFailure(err)
+		}
 		if !shouldFailover(err) {
 			return nil, acct, err
 		}
@@ -288,8 +323,8 @@ func (c *CCClient) Send(ctx context.Context, req *ChatRequest) (*http.Response, 
 
 	if paused := pool.PausedCount(); paused > 0 {
 		message := fmt.Sprintf("%d Command Code account(s) paused below the remaining-credit threshold", paused)
-		if wait := pool.EarliestRateLimitWait(time.Now()).Round(time.Second); wait > 0 {
-			message += fmt.Sprintf("; next rate-limited account available in %s", wait)
+		if waitSecs := ceilRateLimitSeconds(pool.EarliestRateLimitWait(time.Now())); waitSecs > 0 {
+			message += fmt.Sprintf("; next rate-limited account available in %s", time.Duration(waitSecs)*time.Second)
 		}
 		return nil, nil, &upstreamAPIError{
 			Status:  http.StatusServiceUnavailable,
@@ -299,12 +334,12 @@ func (c *CCClient) Send(ctx context.Context, req *ChatRequest) (*http.Response, 
 		}
 	}
 
-	wait := pool.EarliestRateLimitWait(time.Now()).Round(time.Second)
+	waitSecs := ceilRateLimitSeconds(pool.EarliestRateLimitWait(time.Now()))
 	retryAfter := ""
 	message := "all Command Code accounts are rate limited"
-	if wait > 0 {
-		retryAfter = strconv.FormatInt(int64(wait.Seconds()), 10)
-		message += fmt.Sprintf("; next account available in %s", wait)
+	if waitSecs > 0 {
+		retryAfter = strconv.FormatInt(waitSecs, 10)
+		message += fmt.Sprintf("; next account available in %s", time.Duration(waitSecs)*time.Second)
 	}
 	return nil, nil, &upstreamAPIError{
 		Status:     http.StatusTooManyRequests,
@@ -313,6 +348,13 @@ func (c *CCClient) Send(ctx context.Context, req *ChatRequest) (*http.Response, 
 		Message:    message,
 		RetryAfter: retryAfter,
 	}
+}
+
+func ceilRateLimitSeconds(d time.Duration) int64 {
+	if d <= 0 {
+		return 0
+	}
+	return int64((d + time.Second - 1) / time.Second)
 }
 
 // shouldFailover reports whether an error is worth retrying with a different
@@ -329,34 +371,62 @@ func shouldFailover(err error) bool {
 	var upstreamErr *upstreamAPIError
 	if errors.As(err, &upstreamErr) {
 		switch upstreamErr.Status {
-		case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout, http.StatusTooManyRequests:
 			return true
+		case http.StatusBadRequest, http.StatusPaymentRequired:
+			return isAccountCreditOrPlanError(upstreamErr)
 		}
 		return upstreamErr.Status >= http.StatusInternalServerError
 	}
 	return true
 }
 
-// setCCHeaders applies the headers the official Command Code CLI sends. Both
-// the generation path and the quota/models paths go through it so the client
-// identity stays identical across every upstream call.
+func isAccountCreditOrPlanError(err *upstreamAPIError) bool {
+	if err == nil {
+		return false
+	}
+	haystack := strings.ToLower(err.Code + " " + err.Message)
+	for _, marker := range []string{
+		"insufficient credits",
+		"premium_credits_exhausted",
+		"model_not_in_plan",
+		"usage_exceeded",
+	} {
+		if strings.Contains(haystack, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// setCCHeaders applies the baseline CLI identity headers matching official
+// command-code's buildCommandApiHeaders (used for quota, whoami, and models).
 func setCCHeaders(h http.Header, apiKey string) {
 	h.Set("Authorization", "Bearer "+apiKey)
 	h.Set("User-Agent", ccUserAgent)
 	h.Set("x-command-code-version", ccCLIVersion)
 	h.Set("x-cli-environment", ccCLIEnvironment)
-	h.Set("x-project-slug", ccProjectSlug)
-	h.Set("x-taste-learning", ccTasteLearning)
-	h.Set("x-session-id", ccSessionID)
 }
 
-func (c *CCClient) doSend(ctx context.Context, body []byte, apiKey, zdr string) (*http.Response, error) {
+// setCCGenerateHeaders applies the full generation headers matching official
+// command-code's buildCommandAuthHeaders, including the per-conversation
+// x-session-id for sticky routing and prompt caching.
+func setCCGenerateHeaders(h http.Header, apiKey, sessionID string) {
+	setCCHeaders(h, apiKey)
+	h.Set("x-project-slug", ccProjectSlug)
+	h.Set("x-taste-learning", ccTasteLearning)
+	if sessionID != "" {
+		h.Set("x-session-id", sessionID)
+	}
+}
+
+func (c *CCClient) doSend(ctx context.Context, body []byte, apiKey, zdr, sessionID string) (*http.Response, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.BaseURLValue()+"/v1/generate", bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	setCCHeaders(httpReq.Header, apiKey)
+	setCCGenerateHeaders(httpReq.Header, apiKey, sessionID)
 	if zdr != "" {
 		httpReq.Header.Set("X-Cmd-Zdr", zdr)
 	}
@@ -435,16 +505,82 @@ const ccCLIEnvironment = "production"
 // identical to the real client is safer than advertising ourselves.
 const ccUserAgent = "cli"
 
-// ccProjectSlug and ccTasteLearning match the required auth headers sent by
-// command-code's buildCommandAuthHeaders.
+// ccProjectSlug and ccTasteLearning match the auth headers sent by
+// command-code's buildCommandAuthHeaders on /v1/generate.
 const (
 	ccProjectSlug   = "workspace"
 	ccTasteLearning = "false"
 )
 
-// ccSessionID is a process-lifetime UUID v4 sent as x-session-id, matching the
-// official CLI's per-session identifier.
-var ccSessionID = randomUUID()
+// deriveSessionID returns a stable per-conversation UUID for x-session-id and
+// body.threadId so multi-turn turns stick to the same cache/routing affinity
+// without colliding across unrelated conversations.
+//
+// Precedence:
+//  1. Explicit X-Session-Id request header (passed through if already a UUID,
+//     otherwise hashed deterministically to a UUID).
+//  2. OpenAI prompt_cache_key field.
+//  3. Stable conversation prefix: (resolved model, system prompt, first user
+//     message). Because the prefix stays constant across turns of the same
+//     conversation, all turns share one UUID while distinct conversations get
+//     distinct UUIDs.
+func deriveSessionID(ctx context.Context, req *ChatRequest, resolvedModel, system string) string {
+	if explicit := strings.TrimSpace(sessionIDFrom(ctx)); explicit != "" {
+		if isUUID(explicit) {
+			return strings.ToLower(explicit)
+		}
+		return deterministicUUID("header", explicit)
+	}
+	if key := strings.TrimSpace(req.PromptCacheKey); key != "" {
+		if isUUID(key) {
+			return strings.ToLower(key)
+		}
+		return deterministicUUID("cache_key", key)
+	}
+	return deterministicUUID("conv", resolvedModel, system, firstConversationSeed(req.Messages))
+}
+
+func firstConversationSeed(msgs []Message) string {
+	var fallback string
+	for _, m := range msgs {
+		if m.Role == "system" || m.Role == "developer" {
+			continue
+		}
+		seed := messageSeed(m)
+		if m.Role == "user" {
+			return seed
+		}
+		if fallback == "" {
+			fallback = seed
+		}
+	}
+	return fallback
+}
+
+func messageSeed(m Message) string {
+	if text, ok := m.Content.TextValue(); ok {
+		return text
+	}
+	var b strings.Builder
+	for _, p := range m.Content.PartsValue() {
+		switch p.Type {
+		case "text":
+			b.WriteString("t:")
+			b.WriteString(p.Text)
+			b.WriteByte('\n')
+		case "image_url":
+			b.WriteString("img:")
+			if p.ImageURL != nil {
+				b.WriteString(p.ImageURL.URL)
+			}
+			b.WriteByte('\n')
+		default:
+			b.WriteString(p.Type)
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
 
 // ccPlatform returns the Node.js process.platform string (darwin, linux, win32)
 // that command-code reports in config.environment.
@@ -578,29 +714,7 @@ func isSSEFieldLine(line string) bool {
 // 优先使用动态 modelCatalog（来自 /provider/v1/models），
 // 回退到根据模型名推断 provider 前缀。
 func resolveModelName(model string) string {
-	// 已有 provider 前缀（含 /），直接使用
-	if strings.Contains(model, "/") {
-		return model
-	}
-
-	// 在动态 catalog 中查找匹配的 ID（catalog 中的 ID 已含正确前缀）
-	for _, m := range modelCatalog {
-		if m.ID == model || strings.HasSuffix(m.ID, "/"+model) {
-			return m.ID
-		}
-	}
-
-	// catalog 中未找到，根据模型名前缀推断 provider
-	switch {
-	case strings.HasPrefix(model, "gemini-"):
-		return "google/" + model
-	case strings.HasPrefix(model, "claude-"):
-		return "anthropic/" + model
-	case strings.HasPrefix(model, "gpt-"):
-		return "openai/" + model
-	default:
-		return model
-	}
+	return resolveCanonicalModelID(model)
 }
 
 const (
@@ -705,9 +819,29 @@ func openAIToCC(req *ChatRequest) (CCRequest, error) {
 	if err := validateTemperature(req.Temperature); err != nil {
 		return CCRequest{}, err
 	}
+	if req.N != nil && *req.N != 1 {
+		return CCRequest{}, &invalidRequestError{message: fmt.Sprintf("unsupported n=%d (only n=1 is supported)", *req.N)}
+	}
 	effort, err := normalizeReasoningEffort(req.ReasoningEffort)
 	if err != nil {
 		return CCRequest{}, err
+	}
+	resolvedModel := resolveModelName(req.Model)
+	modelInfo, hasModel := lookupModelInfo(resolvedModel)
+	if hasModel && len(modelInfo.ReasoningEfforts) > 0 && effort != "" {
+		supported := false
+		for _, allowed := range modelInfo.ReasoningEfforts {
+			if strings.EqualFold(strings.TrimSpace(allowed), effort) {
+				supported = true
+				break
+			}
+		}
+		if !supported {
+			return CCRequest{}, &invalidRequestError{message: fmt.Sprintf(
+				"reasoning_effort %q is not supported by model %q (supported: %s)",
+				effort, resolvedModel, strings.Join(modelInfo.ReasoningEfforts, ", "),
+			)}
+		}
 	}
 
 	cc := CCRequest{
@@ -723,7 +857,7 @@ func openAIToCC(req *ChatRequest) (CCRequest, error) {
 		Skills:         nil,
 		PermissionMode: "standard",
 		Params: CCParams{
-			Model:           resolveModelName(req.Model),
+			Model:           resolvedModel,
 			Messages:        msgs,
 			Tools:           tools,
 			System:          system,
@@ -739,7 +873,11 @@ func openAIToCC(req *ChatRequest) (CCRequest, error) {
 	if cc.Params.MaxTokens <= 0 {
 		cc.Params.MaxTokens = defaultCCMaxTokens
 	}
-	if cc.Params.MaxTokens > maximumCCMaxTokens {
+	if hasModel && modelInfo.MaxOutputTokens > 0 {
+		if cc.Params.MaxTokens > modelInfo.MaxOutputTokens {
+			cc.Params.MaxTokens = modelInfo.MaxOutputTokens
+		}
+	} else if cc.Params.MaxTokens > maximumCCMaxTokens {
 		cc.Params.MaxTokens = maximumCCMaxTokens
 	}
 	return cc, nil
@@ -759,6 +897,13 @@ func extractSystem(msgs []Message) string {
 
 func messagesToCC(msgs []Message) ([]CCMsg, error) {
 	var out []CCMsg
+	var pendingToolImages []CCPart
+	flushToolImages := func() {
+		if len(pendingToolImages) > 0 {
+			out = append(out, CCMsg{Role: "user", Content: pendingToolImages})
+			pendingToolImages = nil
+		}
+	}
 	toolNames := make(map[string]string)
 	for _, m := range msgs {
 		if m.Role == "system" || m.Role == "developer" {
@@ -771,16 +916,26 @@ func messagesToCC(msgs []Message) ([]CCMsg, error) {
 				}
 			}
 		}
-		if m.Role == "tool" && m.Name == "" {
-			m.Name = toolNames[m.ToolCallID]
+		if m.Role == "tool" {
+			if m.Name == "" {
+				m.Name = toolNames[m.ToolCallID]
+			}
+			content, hoisted, err := toolContentToCC(m, len(pendingToolImages))
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, CCMsg{Role: "tool", Content: content})
+			pendingToolImages = append(pendingToolImages, hoisted...)
+			continue
 		}
+		flushToolImages()
 		content, err := contentToCC(m)
 		if err != nil {
 			return nil, err
 		}
-		cc := CCMsg{Role: roleToCC(m.Role), Content: content}
-		out = append(out, cc)
+		out = append(out, CCMsg{Role: roleToCC(m.Role), Content: content})
 	}
+	flushToolImages()
 	return out, nil
 }
 
@@ -793,28 +948,74 @@ func roleToCC(role string) string {
 	}
 }
 
+func imagePartToCC(part ContentPart) (CCPart, error) {
+	if part.ImageURL == nil || part.ImageURL.URL == "" {
+		return CCPart{}, &invalidRequestError{message: "image_url content requires a non-empty url"}
+	}
+	mediaType, data, err := parseDataURL(part.ImageURL.URL)
+	if err != nil {
+		return CCPart{}, &invalidRequestError{message: err.Error()}
+	}
+	return CCPart{
+		Type:     "image",
+		Image:    "data:" + mediaType + ";base64," + data,
+		MimeType: mediaType,
+	}, nil
+}
+
+func toolContentToCC(m Message, imageOffset int) ([]CCPart, []CCPart, error) {
+	if m.ToolCallID == "" {
+		return nil, nil, &invalidRequestError{message: "tool message requires tool_call_id"}
+	}
+	if m.Name == "" {
+		return nil, nil, &invalidRequestError{message: fmt.Sprintf("cannot resolve tool name for tool_call_id %q", m.ToolCallID)}
+	}
+	parts := m.Content.PartsValue()
+	var hoistedImages []CCPart
+	var textBuf strings.Builder
+	wrotePlaceholder := false
+	for _, part := range parts {
+		switch part.Type {
+		case "text":
+			if wrotePlaceholder && part.Text != "" && !strings.HasPrefix(part.Text, "\n") {
+				textBuf.WriteByte('\n')
+			}
+			textBuf.WriteString(part.Text)
+			wrotePlaceholder = false
+		case "image_url":
+			imgPart, err := imagePartToCC(part)
+			if err != nil {
+				return nil, nil, err
+			}
+			hoistedImages = append(hoistedImages, imgPart)
+			if textBuf.Len() > 0 && !strings.HasSuffix(textBuf.String(), "\n") {
+				textBuf.WriteByte('\n')
+			}
+			fmt.Fprintf(&textBuf, "[image %d attached below]", imageOffset+len(hoistedImages))
+			wrotePlaceholder = true
+		default:
+			return nil, nil, &invalidRequestError{message: fmt.Sprintf("unsupported tool result content type %q", part.Type)}
+		}
+	}
+	outputValue := m.Content.PlainText()
+	if len(hoistedImages) > 0 {
+		outputValue = textBuf.String()
+	}
+	return []CCPart{{
+		Type:       "tool-result",
+		ToolCallID: m.ToolCallID,
+		ToolName:   m.Name,
+		Output: &CCOutput{
+			Type:  "text",
+			Value: outputValue,
+		},
+	}}, hoistedImages, nil
+}
+
 func contentToCC(m Message) ([]CCPart, error) {
 	if m.Role == "tool" {
-		if m.ToolCallID == "" {
-			return nil, &invalidRequestError{message: "tool message requires tool_call_id"}
-		}
-		if m.Name == "" {
-			return nil, &invalidRequestError{message: fmt.Sprintf("cannot resolve tool name for tool_call_id %q", m.ToolCallID)}
-		}
-		for _, part := range m.Content.PartsValue() {
-			if part.Type != "text" {
-				return nil, &invalidRequestError{message: fmt.Sprintf("unsupported tool result content type %q", part.Type)}
-			}
-		}
-		return []CCPart{{
-			Type:       "tool-result",
-			ToolCallID: m.ToolCallID,
-			ToolName:   m.Name,
-			Output: &CCOutput{
-				Type:  "text",
-				Value: m.Content.PlainText(),
-			},
-		}}, nil
+		parts, _, err := toolContentToCC(m, 0)
+		return parts, err
 	}
 
 	parts := []CCPart{}
@@ -831,18 +1032,11 @@ func contentToCC(m Message) ([]CCPart, error) {
 				parts = append(parts, CCPart{Type: "text", Text: part.Text})
 			}
 		case "image_url":
-			if part.ImageURL == nil || part.ImageURL.URL == "" {
-				return nil, &invalidRequestError{message: "image_url content requires a non-empty url"}
-			}
-			mediaType, data, err := parseDataURL(part.ImageURL.URL)
+			imgPart, err := imagePartToCC(part)
 			if err != nil {
-				return nil, &invalidRequestError{message: err.Error()}
+				return nil, err
 			}
-			parts = append(parts, CCPart{
-				Type:     "image",
-				Image:    "data:" + mediaType + ";base64," + data,
-				MimeType: mediaType,
-			})
+			parts = append(parts, imgPart)
 		default:
 			return nil, &invalidRequestError{message: fmt.Sprintf("unsupported message content type %q", part.Type)}
 		}

@@ -6,7 +6,8 @@
 
 ## Features
 
-- OpenAI-compatible `POST /v1/chat/completions` (streaming and non-streaming) and `GET /v1/models`
+- OpenAI-compatible `POST /v1/chat/completions` (streaming and non-streaming) and `GET /v1/models` (filtered by config exposure rules and the all-enabled-accounts plan intersection, with 15-minute ETag/`304` catalog refresh)
+- Web tool endpoints `POST /v1/web-search` and `POST /v1/web-fetch` bridged to Command Code with multi-account failover
 - Multiple Command Code accounts with round-robin rotation and automatic failover (`401`/`403`/`429`/5xx), including per-account 429 cooldown
 - Multiple local client API keys with per-key request and token accounting
 - Command Code quota dashboard: 5-hour / weekly / estimated monthly progress bars, credit balances, plan and billing period, refreshed in the background every 5 minutes; a collapsible per-account tracker estimates each boosted model's remaining USD allowance from the official per-model allowance table
@@ -193,8 +194,8 @@ Log in with the server address and `admin_password`. The same `internal/web/inde
 Tabs:
 
 - **Overview** — version, uptime, listen address, usage counters, account/key/model summaries, and a quota sync summary (synced / exceeded / low-balance accounts, last refresh)
-- **Accounts** — add (paste a key, or run OAuth and paste the redirect link when the browser cannot reach the server), edit name/key, enable/disable, connectivity test, quota refresh, delete; per-account requests, tokens, errors, cooldown state, last error, and quota. OAuth-added accounts are named after the Command Code user automatically
-- **Models** — checkbox list of upstream models; checked = exposed via `/v1/models` and callable, unchecked = hidden. This is the editor for `exclude_models` and applies live
+- **Accounts** — add (paste a key, or run OAuth and paste the redirect link when the browser cannot reach the server), edit name/key, enable/disable, connectivity test, quota refresh, delete; per-account requests, tokens, errors, cooldown state, last error, quota, and a collapsible **Available Models (N)** pill list showing models allowed for that account's plan/credits. OAuth-added accounts are named after the Command Code user automatically
+- **Models** — checkbox list of upstream models with metadata badges (`Go`/`Pro`/`Max`/`Ultra`/`Extra`, `Vision`, `Thinking`, `ZDR`, `Hidden`) and an info banner when the all-accounts plan intersection filters `/v1/models`; checked = exposed via `/v1/models` and callable, unchecked = hidden. This is the editor for `exclude_models` and applies live
 - **Keys** — create local client API keys, enable/disable, copy, delete; per-key usage (see [Client keys](#client-keys))
 - **Settings** — edit `base_url` (live), `host`/`port`/`webui` (persisted, applied on restart), and change the admin password (requires the current password; every existing admin session is kicked afterwards)
 - **Logs** — tail of the in-memory log ring (last 500 lines)
@@ -245,7 +246,7 @@ GET    /admin/api/oauth/status
 POST   /admin/api/oauth/cancel
 ```
 
-`GET /admin/api/accounts` includes a nested `quota` object per account and a `boosted` object (`plan`, `pool_credits`, `standard_usd`, `standard_models`, `models[]` with `allowance_usd` / `factor` / `remaining_usd` / `five_hour_usd` / `weekly_usd`, plus the catalog source and capture date); `GET /admin/api/overview` includes a `quotas` summary (`synced`, `exceeded`, `low_balance`, `last_checked_at`).
+`GET /admin/api/accounts` includes a nested `quota` object per account, a `boosted` object (`plan`, `pool_credits`, `standard_usd`, `standard_models`, `models[]` with `allowance_usd` / `factor` / `remaining_usd` / `five_hour_usd` / `weekly_usd`, plus the catalog source and capture date), and `available_models` / `available_model_count` computed from the account's plan and credits; `GET /admin/api/models` returns model capability/plan metadata (`category`, `minimum_plan`, `max_output_tokens`, `vision`, `thinking`, `zdr`, `hidden`, `in_plan_intersection`) plus top-level `plan_intersection_active` and `plan_intersection_count`; `GET /admin/api/overview` includes a `quotas` summary (`synced`, `exceeded`, `low_balance`, `last_checked_at`).
 
 ## HTTP API
 
@@ -281,7 +282,26 @@ Usage is persisted to `usage.json`, which is ignored by git. Cached quota snapsh
 
 ### `GET /v1/models`
 
-Returns the model list after applying `exclude_models` filtering, so excluded models do not appear. Each entry carries a `context_window` field when the upstream reports one.
+Returns the non-hidden upstream model catalog after applying `exclude_models`/`expose_models` filtering and the plan/credit intersection across all enabled accounts (failing open if no enabled account has quota/plan info yet). The catalog refreshes in the background every 15 minutes using conditional ETag (`If-None-Match` / `304`) requests. Each entry carries `context_window` and capability metadata when reported by upstream.
+
+### `POST /v1/web-search`
+
+Requires local client Bearer auth. Bridges web search requests to Command Code's `/v1/web-search` with multi-account rotation, failover, `X-Cmd-Zdr`, and `X-Session-Id` forwarding.
+
+Request body:
+
+- `query` (required, non-empty string)
+- `numResults` (optional integer, `1`–`10`)
+- `allowedDomains`, `blockedDomains` (optional string arrays)
+
+### `POST /v1/web-fetch`
+
+Requires local client Bearer auth. Bridges page fetch requests to Command Code's `/v1/web-fetch` with multi-account rotation, failover, `X-Cmd-Zdr`, and `X-Session-Id` forwarding.
+
+Request body:
+
+- `url` (required, non-empty string)
+- `format` (optional: `"markdown"`, `"text"`, or `"html"`)
 
 ### `POST /v1/chat/completions`
 
@@ -300,6 +320,8 @@ deepseek-ai/deepseek-v4-flash       ✗ wrong provider prefix
 **Reasoning effort:** `reasoning_effort` is forwarded to Command Code as `params.reasoning_effort`. Accepted values are `off`, `low`, `medium`, `high`, `xhigh`, and `max`; `none` maps to `off` and `minimal` maps to `low`. Omitting the field leaves the upstream model/provider default in effect. Unsupported values return `400 invalid_request_error`. Each chat request logs a `[CHAT] model=... reasoning_effort=...` line; aliases show the forwarded value plus the original spelling.
 
 **Sampling & tool choice:** `temperature` (in `[0, 2]`, including `0`) is forwarded to Command Code as `params.temperature` when provided, and omitted otherwise; out-of-range values return `400 invalid_request_error`. `tool_choice` supports `"auto"`, `"required"`, `"none"` (clears forwarded tools), and `{"type":"function","function":{"name":"..."}}` (narrows forwarded tools to the named function); unknown tools or unsupported values return `400 invalid_request_error`.
+
+**Session affinity & prompt caching:** Each conversation derives a stable RFC 4122 UUID sent in `x-session-id` and `threadId` so multi-turn requests stick to the same upstream cache affinity without colliding across unrelated conversations. Precedence: `X-Session-Id` header → `prompt_cache_key` body field → deterministic hash of `(model, system, first user message)`. With multiple upstream accounts configured, requests prefer the same account for the same session ID and automatically fail over to the next healthy account on rate limits or errors.
 
 **Images:** the gateway accepts several image shapes and converts them to Command Code image blocks:
 

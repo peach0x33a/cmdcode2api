@@ -2,6 +2,7 @@ package app
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -31,7 +32,7 @@ type Account struct {
 	lastErrorAt      time.Time
 	lastUsedAt       time.Time
 	rateLimitedUntil time.Time
-	authFailures     int
+	authFailures     atomic.Int64
 	pauseBelow       float64
 	paused           bool
 	lastRemaining    *float64
@@ -149,7 +150,7 @@ func (a *Account) RecordSuccess() {
 	a.lastUsedAt = now
 	a.lastError = ""
 	a.lastErrorAt = time.Time{}
-	a.authFailures = 0
+	a.authFailures.Store(0)
 }
 
 func (a *Account) RecordFailure(err error) {
@@ -165,15 +166,25 @@ func (a *Account) RecordFailure(err error) {
 	if errors.As(err, &upstreamErr) {
 		switch {
 		case upstreamErr.Status == http.StatusTooManyRequests:
-			cooldown := defaultRateLimitCooldown
-			if seconds, parseErr := strconv.Atoi(upstreamErr.RetryAfter); parseErr == nil && seconds > 0 {
-				cooldown = time.Duration(seconds) * time.Second
-			}
-			a.rateLimitedUntil = now.Add(cooldown)
+			a.rateLimitedUntil = now.Add(parseRetryAfterCooldown(upstreamErr.RetryAfter, now))
 		case upstreamErr.Status == http.StatusUnauthorized || upstreamErr.Status == http.StatusForbidden:
-			a.authFailures++
+			a.authFailures.Add(1)
 		}
 	}
+}
+
+func parseRetryAfterCooldown(raw string, now time.Time) time.Duration {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return defaultRateLimitCooldown
+	}
+	if seconds, err := strconv.Atoi(raw); err == nil && seconds > 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	if retryAt, err := http.ParseTime(raw); err == nil && retryAt.After(now) {
+		return retryAt.Sub(now)
+	}
+	return defaultRateLimitCooldown
 }
 
 // authErrorThreshold marks an account as suspect once this many consecutive
@@ -214,7 +225,7 @@ func (a *Account) View() AccountView {
 		PauseBelowCredits: a.pauseBelow,
 		ZDR:               ZDRInherit,
 		Errors:            a.Errors.Load(),
-		AuthFailures:      a.authFailures,
+		AuthFailures:      int(a.authFailures.Load()),
 	}
 	if a.zdr != "" {
 		view.ZDR = a.zdr
@@ -238,7 +249,7 @@ func (a *Account) View() AccountView {
 		view.Status = "disabled"
 	case now.Before(a.rateLimitedUntil):
 		view.Status = "rate_limited"
-	case a.authFailures >= authErrorThreshold:
+	case a.authFailures.Load() >= authErrorThreshold:
 		view.Status = "auth_error"
 	case a.paused:
 		view.Status = "paused"
@@ -284,12 +295,45 @@ func (p *AccountPool) Acquire() *Account {
 	start := int((p.cursor.Add(1) - 1) % uint64(n))
 	for i := 0; i < n; i++ {
 		a := p.accounts[(start+i)%n]
-		if !a.Enabled || a.RateLimited(now) || a.Paused() {
+		if !a.Enabled || a.RateLimited(now) || a.Paused() || a.authFailures.Load() >= authErrorThreshold {
 			continue
 		}
 		return a
 	}
 	return nil
+}
+
+// AcquireOrder returns all currently eligible accounts ordered for one request.
+// When sessionID is non-empty, the starting account is chosen deterministically
+// from sessionID so every turn of a conversation sticks to the same upstream
+// account (preserving account-scoped prompt caches), while subsequent entries
+// provide automatic failover order if the preferred account fails or is rate
+// limited. When sessionID is empty, the starting index advances round-robin.
+func (p *AccountPool) AcquireOrder(sessionID string) []*Account {
+	now := time.Now()
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	n := len(p.accounts)
+	if n == 0 {
+		return nil
+	}
+	var start int
+	if sessionID != "" {
+		sum := sha256.Sum256([]byte(sessionID))
+		start = int(binary.BigEndian.Uint64(sum[:8]) % uint64(n))
+	} else {
+		start = int((p.cursor.Add(1) - 1) % uint64(n))
+	}
+	out := make([]*Account, 0, n)
+	for i := 0; i < n; i++ {
+		a := p.accounts[(start+i)%n]
+		if !a.Enabled || a.RateLimited(now) || a.Paused() || a.authFailures.Load() >= authErrorThreshold {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 func (p *AccountPool) Len() int {
@@ -457,6 +501,12 @@ func (p *AccountPool) SetKey(id, newKey string) (string, error) {
 	a.mu.Lock()
 	a.APIKey = newKey
 	a.ID = newID
+	a.authFailures.Store(0)
+	a.rateLimitedUntil = time.Time{}
+	a.paused = false
+	a.lastRemaining = nil
+	a.lastError = ""
+	a.lastErrorAt = time.Time{}
 	a.mu.Unlock()
 	return newID, nil
 }

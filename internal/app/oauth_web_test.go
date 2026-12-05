@@ -2,10 +2,14 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestWebOAuthCallbackFlow walks the full custom-callback OAuth flow: start
@@ -216,4 +220,297 @@ func TestWebOAuthCompleteFromPastedLink(t *testing.T) {
 		map[string]any{"callback_url": redirect}); resp.StatusCode != 400 {
 		t.Fatalf("replayed link status = %d, want 400", resp.StatusCode)
 	}
+}
+
+func TestBuildAuthURLHardening(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	flow, err := StartOAuthFlow(OAuthOptions{})
+	if err != nil {
+		t.Fatalf("StartOAuthFlow: %v", err)
+	}
+	t.Cleanup(flow.Cancel)
+
+	wantCallback := fmt.Sprintf("http://127.0.0.1:%d/callback", flow.Port)
+	if flow.CallbackURL != wantCallback {
+		t.Fatalf("CallbackURL = %q, want %q", flow.CallbackURL, wantCallback)
+	}
+
+	parsed, err := url.Parse(flow.AuthURL)
+	if err != nil {
+		t.Fatalf("parse AuthURL: %v", err)
+	}
+	q := parsed.Query()
+	if q.Get("callback") != wantCallback {
+		t.Fatalf("auth url callback = %q, want %q", q.Get("callback"), wantCallback)
+	}
+	if q.Get("state") != flow.State {
+		t.Fatalf("auth url state = %q, want %q", q.Get("state"), flow.State)
+	}
+	if q.Get("mode") != "redirect" {
+		t.Fatalf("auth url mode = %q, want redirect", q.Get("mode"))
+	}
+
+	// Verify state with special characters is URL-escaped rather than raw.
+	raw := buildAuthURL("http://127.0.0.1:5959/callback", "abc+/=")
+	if !strings.Contains(raw, "state=abc%2B%2F%3D") || !strings.Contains(raw, "&mode=redirect") {
+		t.Fatalf("buildAuthURL = %q", raw)
+	}
+}
+
+func TestLocalOAuthCallbackJSONStateBodyLimitAndCleanup(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	flow, err := StartOAuthFlow(OAuthOptions{})
+	if err != nil {
+		t.Fatalf("StartOAuthFlow: %v", err)
+	}
+	t.Cleanup(flow.Cancel)
+
+	// Scratch files exist while flow is pending.
+	if _, err := os.Stat(".oauth_state"); err != nil {
+		t.Fatalf("expected .oauth_state while pending: %v", err)
+	}
+	if _, err := os.Stat(".oauth_url"); err != nil {
+		t.Fatalf("expected .oauth_url while pending: %v", err)
+	}
+
+	// Oversized body (> 10 KiB) is rejected with 413.
+	oversized := `{"apiKey":"` + strings.Repeat("x", 11*1024) + `","state":"` + flow.State + `"}`
+	resp, err := http.Post(flow.CallbackURL, "application/json", strings.NewReader(oversized))
+	if err != nil {
+		t.Fatalf("post oversized: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized status = %d, want 413", resp.StatusCode)
+	}
+
+	// State mismatch returns HTTP 403 before returning 200 and leaves flow pending.
+	badPayload := fmt.Sprintf(`{"apiKey":"cc-key","state":"wrong-state-%s"}`, flow.State)
+	resp, err = http.Post(flow.CallbackURL, "application/json", strings.NewReader(badPayload))
+	if err != nil {
+		t.Fatalf("post bad state: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("bad state status = %d, want 403", resp.StatusCode)
+	}
+	if flow.StateName() != "pending" {
+		t.Fatalf("flow state = %q after 403, want pending", flow.StateName())
+	}
+
+	// Valid JSON POST succeeds with 200 {"success":true} and Wait cleans up scratch files.
+	waitDone := make(chan oauthCallback, 1)
+	waitErr := make(chan error, 1)
+	go func() {
+		cb, err := flow.Wait(5 * time.Second)
+		if err != nil {
+			waitErr <- err
+			return
+		}
+		waitDone <- cb
+	}()
+
+	goodPayload, _ := json.Marshal(map[string]string{
+		"apiKey":   "cc-json-key",
+		"state":    flow.State,
+		"userId":   "u-json",
+		"userName": "json@example.com",
+		"keyName":  "cli-json",
+	})
+	resp, err = http.Post(flow.CallbackURL, "application/json", strings.NewReader(string(goodPayload)))
+	if err != nil {
+		t.Fatalf("post valid json: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("valid json status = %d, want 200", resp.StatusCode)
+	}
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode json response: %v", err)
+	}
+	if body["success"] != true {
+		t.Fatalf("response body = %v, want success:true", body)
+	}
+
+	select {
+	case err := <-waitErr:
+		t.Fatalf("flow.Wait failed: %v", err)
+	case cb := <-waitDone:
+		if cb.APIKey != "cc-json-key" || cb.UserName != "json@example.com" {
+			t.Fatalf("callback = %+v", cb)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for flow.Wait")
+	}
+
+	if _, err := os.Stat(".oauth_state"); !os.IsNotExist(err) {
+		t.Fatalf("expected .oauth_state to be removed, err=%v", err)
+	}
+	if _, err := os.Stat(".oauth_url"); !os.IsNotExist(err) {
+		t.Fatalf("expected .oauth_url to be removed, err=%v", err)
+	}
+}
+
+func TestLocalOAuthCallbackFormURLEncodedRedirectAndCompletePage(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	flow, err := StartOAuthFlow(OAuthOptions{})
+	if err != nil {
+		t.Fatalf("StartOAuthFlow: %v", err)
+	}
+	t.Cleanup(flow.Cancel)
+
+	// State mismatch on form POST returns 403.
+	badForm := url.Values{
+		"apiKey": {"cc-form-key"},
+		"state":  {"tampered-state"},
+	}
+	noRedirectClient := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := noRedirectClient.PostForm(flow.CallbackURL, badForm)
+	if err != nil {
+		t.Fatalf("post bad form: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("bad form state status = %d, want 403", resp.StatusCode)
+	}
+
+	// Valid form POST redirects 303 See Other to /callback/complete and serves HTML page.
+	waitDone := make(chan oauthCallback, 1)
+	waitErr := make(chan error, 1)
+	go func() {
+		cb, err := flow.Wait(5 * time.Second)
+		if err != nil {
+			waitErr <- err
+			return
+		}
+		waitDone <- cb
+	}()
+
+	form := url.Values{
+		"apiKey":   {"cc-form-key"},
+		"state":    {flow.State},
+		"userId":   {"u-form"},
+		"userName": {"form@example.com"},
+		"keyName":  {"cli-form"},
+	}
+	resp, err = noRedirectClient.PostForm(flow.CallbackURL, form)
+	if err != nil {
+		t.Fatalf("post valid form: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("form POST status = %d, want 303", resp.StatusCode)
+	}
+	loc := resp.Header.Get("Location")
+	if loc != "/callback/complete" {
+		t.Fatalf("Location = %q, want /callback/complete", loc)
+	}
+
+	completeURL := fmt.Sprintf("http://127.0.0.1:%d%s", flow.Port, loc)
+	completeResp, err := http.Get(completeURL)
+	if err != nil {
+		t.Fatalf("GET /callback/complete: %v", err)
+	}
+	htmlBytes, _ := io.ReadAll(completeResp.Body)
+	completeResp.Body.Close()
+	if completeResp.StatusCode != http.StatusOK {
+		t.Fatalf("complete status = %d, want 200", completeResp.StatusCode)
+	}
+	if !strings.Contains(completeResp.Header.Get("Content-Type"), "text/html") {
+		t.Fatalf("complete Content-Type = %q, want text/html", completeResp.Header.Get("Content-Type"))
+	}
+	if !strings.Contains(string(htmlBytes), "Authorization Complete") {
+		t.Fatalf("unexpected complete HTML: %s", string(htmlBytes))
+	}
+
+	select {
+	case err := <-waitErr:
+		t.Fatalf("flow.Wait failed: %v", err)
+	case cb := <-waitDone:
+		if cb.APIKey != "cc-form-key" || cb.UserID != "u-form" || cb.UserName != "form@example.com" || cb.KeyName != "cli-form" {
+			t.Fatalf("callback = %+v", cb)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for flow.Wait")
+	}
+
+	if _, err := os.Stat(".oauth_state"); !os.IsNotExist(err) {
+		t.Fatalf("expected .oauth_state to be removed, err=%v", err)
+	}
+	if _, err := os.Stat(".oauth_url"); !os.IsNotExist(err) {
+		t.Fatalf("expected .oauth_url to be removed, err=%v", err)
+	}
+}
+
+func TestLocalOAuthCallbackFormErrorAndCancelCleanup(t *testing.T) {
+	t.Run("form error payload cancels flow and cleans up", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+
+		flow, err := StartOAuthFlow(OAuthOptions{})
+		if err != nil {
+			t.Fatalf("StartOAuthFlow: %v", err)
+		}
+		t.Cleanup(flow.Cancel)
+
+		waitErr := make(chan error, 1)
+		go func() {
+			_, err := flow.Wait(5 * time.Second)
+			waitErr <- err
+		}()
+
+		resp, err := http.PostForm(flow.CallbackURL, url.Values{
+			"error": {"access_denied"},
+			"state": {flow.State},
+		})
+		if err != nil {
+			t.Fatalf("post error form: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, want 200", resp.StatusCode)
+		}
+
+		select {
+		case err := <-waitErr:
+			if err == nil || !strings.Contains(err.Error(), "access_denied") {
+				t.Fatalf("Wait err = %v, want access_denied", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for error")
+		}
+
+		if _, err := os.Stat(".oauth_state"); !os.IsNotExist(err) {
+			t.Fatalf("expected .oauth_state removed, err=%v", err)
+		}
+		if _, err := os.Stat(".oauth_url"); !os.IsNotExist(err) {
+			t.Fatalf("expected .oauth_url removed, err=%v", err)
+		}
+	})
+
+	t.Run("Cancel cleans up scratch files", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+
+		flow, err := StartOAuthFlow(OAuthOptions{})
+		if err != nil {
+			t.Fatalf("StartOAuthFlow: %v", err)
+		}
+		if _, err := os.Stat(".oauth_state"); err != nil {
+			t.Fatalf("expected .oauth_state before cancel: %v", err)
+		}
+		flow.Cancel()
+		if _, err := os.Stat(".oauth_state"); !os.IsNotExist(err) {
+			t.Fatalf("expected .oauth_state removed after cancel, err=%v", err)
+		}
+		if _, err := os.Stat(".oauth_url"); !os.IsNotExist(err) {
+			t.Fatalf("expected .oauth_url removed after cancel, err=%v", err)
+		}
+	})
 }

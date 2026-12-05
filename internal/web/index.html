@@ -559,6 +559,7 @@
   .inline-banner.ok { background: var(--green-soft); border-color: rgba(52, 211, 153, 0.3); color: var(--green); }
   .inline-banner.warn { background: var(--amber-soft); border-color: rgba(251, 191, 36, 0.3); color: var(--amber); }
   .inline-banner.err { background: var(--red-soft); border-color: rgba(248, 113, 113, 0.3); color: var(--red); }
+  .inline-banner.info { background: var(--accent-soft); border-color: rgba(79, 140, 255, 0.35); color: var(--text); }
   .inline-banner-text { min-width: 0; overflow-wrap: anywhere; line-height: 1.5; }
   .inline-banner-close {
     appearance: none;
@@ -689,6 +690,28 @@
     font-size: 12px;
     margin-top: 10px;
   }
+  .avail-models-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-top: 8px;
+  }
+  .model-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--text-dim);
+    font-family: var(--mono);
+    font-size: 11px;
+    line-height: 1.5;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 
   .stat-strip {
     display: grid;
@@ -786,22 +809,30 @@
 
   .mgroup-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr));
     gap: 6px;
     padding: 4px 14px 14px;
   }
   .mitem {
     display: flex;
-    align-items: center;
-    gap: 8px;
-    height: 36px;
-    padding: 0 8px 0 10px;
+    flex-direction: column;
+    justify-content: center;
+    gap: 5px;
+    min-height: 36px;
+    padding: 7px 8px 7px 10px;
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     background: rgba(12, 14, 18, 0.4);
     cursor: pointer;
     min-width: 0;
-    transition: background-color .12s, border-color .12s;
+    transition: background-color .12s, border-color .12s, opacity .12s;
+  }
+  .mitem-main {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    width: 100%;
   }
   .mitem:hover { background: var(--panel-2); border-color: var(--border-strong); }
   .mitem.is-exposed {
@@ -812,6 +843,56 @@
     opacity: 0.65;
   }
   .mitem.is-hidden:hover { opacity: 0.92; }
+  .mitem.is-plan-excluded {
+    opacity: 0.48;
+    border-style: dashed;
+  }
+  .mitem.is-plan-excluded:hover { opacity: 0.78; }
+  .mitem-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    padding-left: 24px;
+  }
+  .mbadge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1.35;
+    letter-spacing: 0.01em;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text-dim);
+    white-space: nowrap;
+  }
+  .mbadge.plan {
+    background: var(--accent-soft);
+    border-color: rgba(79, 140, 255, 0.35);
+    color: var(--accent);
+  }
+  .mbadge.cap {
+    background: rgba(151, 163, 177, 0.12);
+    border-color: rgba(151, 163, 177, 0.25);
+    color: var(--text);
+  }
+  .mbadge.zdr {
+    background: var(--green-soft);
+    border-color: rgba(52, 211, 153, 0.3);
+    color: var(--green);
+  }
+  .mbadge.warn {
+    background: var(--amber-soft);
+    border-color: rgba(251, 191, 36, 0.3);
+    color: var(--amber);
+  }
+  .mbadge.muted {
+    background: rgba(151, 163, 177, 0.1);
+    color: var(--text-faint);
+  }
   .mitem-box {
     width: 16px;
     height: 16px;
@@ -1246,6 +1327,7 @@
           </div>
           <div class="provider-strip" id="model-providers" hidden></div>
         </div>
+        <div class="inline-banner info" id="model-intersection-banner" style="margin:12px 18px 0" hidden></div>
         <div id="model-body"></div>
       </div>
     </section>
@@ -1758,6 +1840,9 @@ const I18N = {
     "acc.usageTitle": "Usage & activity",
     "acc.ioTokens": "Input / output tokens",
     "acc.cacheTokens": "Cache read / write",
+    "acc.availableModelsTitle": "Available Models ({n})",
+    "acc.availableModelsSummary": "{n} models",
+    "acc.availableModelsEmpty": "No models loaded yet.",
 
     "models.title": "Available models",
     "models.scopeHint": "Exposed via <code>/v1/models</code>",
@@ -1784,6 +1869,14 @@ const I18N = {
     "models.emptyCatalog": "No models returned by upstream",
     "models.emptyCatalogDesc": "Add an active account first or refresh once upstream is reachable.",
     "models.goAddAccount": "Add account",
+    "models.badgeVision": "Vision",
+    "models.badgeThinking": "Thinking",
+    "models.badgeZDR": "ZDR",
+    "models.badgeExtra": "Extra",
+    "models.badgeHidden": "Hidden",
+    "models.outsideIntersection": "Outside plan intersection",
+    "models.intersectionBannerFiltered": "All-accounts plan intersection is active: /v1/models only serves {n} of {total} non-hidden models supported by every enabled account. Models outside the intersection are dimmed below.",
+    "models.intersectionBannerAll": "All-accounts plan intersection is active: all {n} non-hidden models are supported by every enabled account.",
 
     "keys.createTitle": "Create key",
     "keys.namePlaceholder": "e.g. local-client",
@@ -2069,6 +2162,9 @@ const I18N = {
     "acc.usageTitle": "使用统计",
     "acc.ioTokens": "输入 / 输出 Tokens",
     "acc.cacheTokens": "缓存读取 / 写入",
+    "acc.availableModelsTitle": "该账号可用模型 ({n})",
+    "acc.availableModelsSummary": "{n} 个模型",
+    "acc.availableModelsEmpty": "暂无可用模型数据。",
 
     "models.title": "可用模型",
     "models.scopeHint": "通过 <code>/v1/models</code> 对外提供",
@@ -2095,6 +2191,14 @@ const I18N = {
     "models.emptyCatalog": "上游服务尚未返回模型",
     "models.emptyCatalogDesc": "请先添加有效账号，或在服务连通后刷新列表。",
     "models.goAddAccount": "前往添加账号",
+    "models.badgeVision": "Vision",
+    "models.badgeThinking": "Thinking",
+    "models.badgeZDR": "ZDR",
+    "models.badgeExtra": "Extra",
+    "models.badgeHidden": "目录隐藏",
+    "models.outsideIntersection": "套餐交集外",
+    "models.intersectionBannerFiltered": "已启用全账号套餐交集过滤：/v1/models 仅对外返回所有启用账号共同支持的 {n} / {total} 个非隐藏模型，未进入交集的模型已在下方弱化标注。",
+    "models.intersectionBannerAll": "已启用全账号套餐交集过滤：全部 {n} 个非隐藏模型均被所有启用账号支持。",
 
     "keys.createTitle": "新建密钥",
     "keys.namePlaceholder": "例如 本地客户端",
@@ -2242,10 +2346,13 @@ const state = {
   accSearch: "",
   accFilter: "all",
   boostedExpanded: new Set(),
+  availModelsExpanded: new Set(),
   testResults: new Map(),
   pendingTestIds: new Set(),
   pendingQuotaIds: new Set(),
   models: null,
+  modelsPlanIntersectionActive: false,
+  modelsPlanIntersectionCount: 0,
   modelsError: "",
   modelsLoading: false,
   modelSearch: "",
@@ -3041,6 +3148,26 @@ function renderAccountDetail(a) {
     </div>`;
   }
 
+  const availModels = Array.isArray(a.available_models) ? a.available_models : [];
+  const availCount = typeof a.available_model_count === "number" ? a.available_model_count : availModels.length;
+  const availOpen = state.availModelsExpanded.has(a.id);
+  const availableModelsHTML = `<div class="sec-block">
+    <div class="acc-accordion${availOpen ? " is-open" : ""}">
+      <button type="button" class="acc-accordion-head" data-action="toggle-avail-models" data-id="${esc(a.id)}" aria-expanded="${availOpen ? "true" : "false"}">
+        <span class="acc-accordion-left">
+          <svg class="chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m9 18 6-6-6-6"/></svg>
+          <span>${esc(t("acc.availableModelsTitle", { n: availCount }))}</span>
+        </span>
+        <span class="acc-accordion-right">${esc(t("acc.availableModelsSummary", { n: availCount }))}</span>
+      </button>
+      ${availOpen ? `<div class="acc-accordion-body">
+        ${availModels.length
+          ? `<div class="avail-models-list">${availModels.map(id => `<span class="model-pill" title="${esc(id)}">${esc(id)}</span>`).join("")}</div>`
+          : `<div class="faint" style="font-size:12px;padding-top:8px">${esc(t("acc.availableModelsEmpty"))}</div>`}
+      </div>` : ""}
+    </div>
+  </div>`;
+
   return `
     <div class="acc-back-bar">
       <button type="button" class="btn" data-action="back-to-accounts">← ${esc(t("acc.backToList"))}</button>
@@ -3091,6 +3218,8 @@ function renderAccountDetail(a) {
     </div>
 
     ${boostedHTML}
+
+    ${availableModelsHTML}
 
     <div class="sec-block">
       <div class="sec-head"><h4>${esc(t("acc.usageTitle"))}</h4></div>
@@ -3385,7 +3514,13 @@ function getFilteredModels(resolveGroup = buildEffectiveGroupResolver(state.mode
       const rawName = groupDisplayName(getRawModelGroup(m.id)).toLowerCase();
       const grpName = groupDisplayName(grp).toLowerCase();
       const statusText = m.exposed ? exposedWord : hiddenWord;
-      const hay = `${m.id.toLowerCase()} ${rawName} ${grpName} ${statusText}`;
+      const metaText = [
+        m.minimum_plan || "",
+        m.vision ? "vision" : "",
+        m.thinking ? "thinking" : "",
+        m.zdr ? "zdr" : "",
+      ].join(" ").toLowerCase();
+      const hay = `${m.id.toLowerCase()} ${rawName} ${grpName} ${statusText} ${metaText}`;
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -3409,14 +3544,32 @@ function renderModelSaveStatus() {
   }
 }
 
+function renderModelBadges(m) {
+  const badges = [];
+  if (m.minimum_plan) {
+    const label = m.minimum_plan === "Extra usage" ? t("models.badgeExtra") : m.minimum_plan;
+    badges.push(`<span class="mbadge plan" title="${esc(m.minimum_plan)}">${esc(label)}</span>`);
+  }
+  if (m.vision) badges.push(`<span class="mbadge cap">${esc(t("models.badgeVision"))}</span>`);
+  if (m.thinking) badges.push(`<span class="mbadge cap">${esc(t("models.badgeThinking"))}</span>`);
+  if (m.zdr === true) badges.push(`<span class="mbadge zdr">${esc(t("models.badgeZDR"))}</span>`);
+  if (m.hidden) badges.push(`<span class="mbadge muted">${esc(t("models.badgeHidden"))}</span>`);
+  if (state.modelsPlanIntersectionActive && m.in_plan_intersection === false) {
+    badges.push(`<span class="mbadge warn">${esc(t("models.outsideIntersection"))}</span>`);
+  }
+  return badges.length ? `<div class="mitem-badges">${badges.join("")}</div>` : "";
+}
+
 function renderModelsWorkbench() {
   renderModelSaveStatus();
   const body = $("#model-body");
+  const banner = $("#model-intersection-banner");
   const all = state.models;
 
   if (state.modelsLoading && all === null) {
     $("#model-toolbar").hidden = true;
     $("#model-count-badge").hidden = true;
+    banner.hidden = true;
     body.innerHTML = `<div style="padding:18px;display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px">
       ${Array.from({ length: 8 }, () => `<div class="skel" style="height:36px"></div>`).join("")}
     </div>`;
@@ -3426,6 +3579,7 @@ function renderModelsWorkbench() {
   if (state.modelsError && all === null) {
     $("#model-toolbar").hidden = true;
     $("#model-count-badge").hidden = true;
+    banner.hidden = true;
     body.innerHTML = `<div class="empty-state">
       <div class="etitle">${esc(t("err.loadFailed", { msg: state.modelsError }))}</div>
       <div class="eactions"><button type="button" class="btn primary" data-action="retry-load-models">${esc(t("common.retry"))}</button></div>
@@ -3437,6 +3591,7 @@ function renderModelsWorkbench() {
   if (!list.length) {
     $("#model-toolbar").hidden = true;
     $("#model-count-badge").hidden = true;
+    banner.hidden = true;
     const noAccounts = state.accounts !== null && state.accounts.length === 0;
     body.innerHTML = `<div class="empty-state">
       <div class="etitle">${esc(t("models.emptyCatalog"))}</div>
@@ -3458,6 +3613,18 @@ function renderModelsWorkbench() {
   badge.textContent = t("models.exposedRatio", { exposed: exposedCount, total: totalCount });
 
   $("#model-toolbar").hidden = false;
+
+  const nonHiddenTotal = list.filter(m => !m.hidden).length;
+  if (state.modelsPlanIntersectionActive) {
+    banner.hidden = false;
+    const msg = state.modelsPlanIntersectionCount < nonHiddenTotal
+      ? t("models.intersectionBannerFiltered", { n: state.modelsPlanIntersectionCount, total: nonHiddenTotal })
+      : t("models.intersectionBannerAll", { n: state.modelsPlanIntersectionCount });
+    banner.innerHTML = `<div class="inline-banner-text">${esc(msg)}</div>`;
+  } else {
+    banner.hidden = true;
+    banner.innerHTML = "";
+  }
 
   $("#model-status-filter").innerHTML = [
     ["all", t("models.filterAll"), totalCount],
@@ -3549,13 +3716,19 @@ function renderModelsWorkbench() {
         </div>
       </div>
       ${collapsed ? "" : `<div class="mgroup-grid">
-        ${items.map(m => `<div class="mitem ${m.exposed ? "is-exposed" : "is-hidden"}" role="checkbox" tabindex="0" aria-checked="${m.exposed ? "true" : "false"}" data-action="toggle-model" data-mid="${esc(m.id)}">
-          <span class="mitem-box" aria-hidden="true">${m.exposed ? `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6 9 17l-5-5"/></svg>` : ""}</span>
-          <span class="mitem-id" title="${esc(m.id)}">${esc(m.id)}</span>
-          <button type="button" class="mitem-copy" data-action="copy-model-id" data-mid="${esc(m.id)}" aria-label="${esc(t("models.copyId"))}" title="${esc(t("models.copyId"))}">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-          </button>
-        </div>`).join("")}
+        ${items.map(m => {
+          const outside = state.modelsPlanIntersectionActive && m.in_plan_intersection === false;
+          return `<div class="mitem ${m.exposed ? "is-exposed" : "is-hidden"}${outside ? " is-plan-excluded" : ""}" role="checkbox" tabindex="0" aria-checked="${m.exposed ? "true" : "false"}" data-action="toggle-model" data-mid="${esc(m.id)}">
+          <div class="mitem-main">
+            <span class="mitem-box" aria-hidden="true">${m.exposed ? `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6 9 17l-5-5"/></svg>` : ""}</span>
+            <span class="mitem-id" title="${esc(m.id)}">${esc(m.id)}</span>
+            <button type="button" class="mitem-copy" data-action="copy-model-id" data-mid="${esc(m.id)}" aria-label="${esc(t("models.copyId"))}" title="${esc(t("models.copyId"))}">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            </button>
+          </div>
+          ${renderModelBadges(m)}
+        </div>`;
+        }).join("")}
       </div>`}
     </div>`;
   }).join("");
@@ -3572,6 +3745,8 @@ async function loadModels() {
   try {
     const r = await api("/admin/api/models");
     state.models = r.models || [];
+    state.modelsPlanIntersectionActive = Boolean(r.plan_intersection_active);
+    state.modelsPlanIntersectionCount = typeof r.plan_intersection_count === "number" ? r.plan_intersection_count : 0;
     state.modelsError = "";
   } catch (e) {
     if (e.message === "unauthorized") return;
@@ -4260,6 +4435,11 @@ document.addEventListener("click", async e => {
     case "toggle-boosted":
       if (state.boostedExpanded.has(id)) state.boostedExpanded.delete(id);
       else state.boostedExpanded.add(id);
+      renderAccountsWorkbench();
+      break;
+    case "toggle-avail-models":
+      if (state.availModelsExpanded.has(id)) state.availModelsExpanded.delete(id);
+      else state.availModelsExpanded.add(id);
       renderAccountsWorkbench();
       break;
     case "dismiss-test":

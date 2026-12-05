@@ -43,22 +43,26 @@ var translations = map[Lang]map[string]string{
 		"request body is required": "请求体不能为空",
 
 		// accounts
-		"account not found":                       "账号不存在",
-		"api_key is required":                     "api_key 不能为空",
-		"api_key cannot be empty":                 "api_key 不能为空",
-		"an account with this key already exists": "该 Key 对应的账号已存在",
+		"account not found":                           "账号不存在",
+		"api_key is required":                         "api_key 不能为空",
+		"api_key cannot be empty":                     "api_key 不能为空",
+		"an account with this key already exists":     "该 Key 对应的账号已存在",
 		"zdr must be \"inherit\", \"on\", or \"off\"": "zdr 必须为 \"inherit\"、\"on\" 或 \"off\"",
+		"pause_below_credits cannot be negative":      "pause_below_credits 不能为负数",
+		"Available Models":                            "可用模型",
+		"All-accounts plan intersection":              "全账号套餐交集",
+		"Extra usage":                                 "额外额度",
 
 		// client keys
 		"key not found":                        "密钥不存在",
 		"a key with this value already exists": "该密钥值已存在",
 
 		// settings
-		"admin_password must be at least 8 characters":    "admin_password 至少 8 位",
-		"base_url cannot be empty":                        "base_url 不能为空",
-		"current admin password is incorrect":             "当前管理密码不正确",
+		"admin_password must be at least 8 characters":      "admin_password 至少 8 位",
+		"base_url cannot be empty":                          "base_url 不能为空",
+		"current admin password is incorrect":               "当前管理密码不正确",
 		"new_models_default must be \"expose\" or \"hide\"": "new_models_default 必须为 \"expose\" 或 \"hide\"",
-		"zdr must be \"off\", \"on\", or \"passthrough\"": "zdr 必须为 \"off\"、\"on\" 或 \"passthrough\"",
+		"zdr must be \"off\", \"on\", or \"passthrough\"":   "zdr 必须为 \"off\"、\"on\" 或 \"passthrough\"",
 
 		// OAuth
 		"oauth callback url must use http or https":       "回调地址必须使用 http 或 https",

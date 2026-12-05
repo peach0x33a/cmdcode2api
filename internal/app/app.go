@@ -1,16 +1,22 @@
 package app
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
 	"log"
 	"os"
+	"os/signal"
 	"runtime"
+	"syscall"
+	"time"
 )
 
+const catalogRefreshInterval = 15 * time.Minute
+
 // Version is the program version, formatted as vX.Y.Z.
-const Version = "v0.4.0"
+const Version = "v0.4.1"
 
 // configFile is a var so tests can redirect config persistence to a temp dir.
 var configFile = "config.yaml"
@@ -159,11 +165,17 @@ Use the local client key above as the Bearer token for your OpenAI client.
 	cc.SetZDRMode(cfg.ZDRMode())
 	usage := loadUsage()
 
-	if primary := pool.Primary(); primary != nil {
+	if primary := firstEnabledAccount(pool); primary != nil {
 		FetchProviderModels(cfg.UpstreamBaseURL(), primary.APIKey)
 	} else {
 		log.Printf("[WARN] no enabled Command Code accounts; starting with an empty model catalog")
 	}
+
+	shutdownCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	catalogCtx, stopCatalog := context.WithCancel(shutdownCtx)
+	defer stopCatalog()
+	startCatalogRefreshLoop(catalogCtx, cfg, pool, catalogRefreshInterval)
 
 	log.Printf("accounts: %d configured, %d enabled", pool.Len(), pool.EnabledCount())
 	if adminPasswordGenerated {
@@ -176,6 +188,40 @@ Use the local client key above as the Bearer token for your OpenAI client.
 	if err := usage.save(); err != nil {
 		log.Printf("save usage failed: %v", err)
 	}
+}
+
+func firstEnabledAccount(pool *AccountPool) *Account {
+	if pool == nil {
+		return nil
+	}
+	for _, a := range pool.List() {
+		if a.Enabled {
+			return a
+		}
+	}
+	return nil
+}
+
+// startCatalogRefreshLoop periodically refreshes the model catalog using the
+// first enabled account key until ctx is canceled.
+func startCatalogRefreshLoop(ctx context.Context, cfg *Config, pool *AccountPool, interval time.Duration) {
+	if interval <= 0 {
+		interval = catalogRefreshInterval
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if acct := firstEnabledAccount(pool); acct != nil {
+					FetchProviderModels(cfg.UpstreamBaseURL(), acct.APIKey)
+				}
+			}
+		}
+	}()
 }
 
 // oauthAccountName derives a label for an OAuth-added account.

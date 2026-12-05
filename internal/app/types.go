@@ -23,6 +23,10 @@ type ChatRequest struct {
 	MaxCompletionTokens int            `json:"max_completion_tokens,omitempty"`
 	Tools               []Tool         `json:"tools,omitempty"`
 	StreamOptions       *StreamOptions `json:"stream_options,omitempty"`
+	// ReasoningEffort is the OpenAI thinking level. It is forwarded to
+	// Command Code as params.reasoning_effort. Empty means the caller did not
+	// choose a level, so the upstream model/provider default applies.
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 type StreamOptions struct {
@@ -386,12 +390,13 @@ type CCConfig struct {
 }
 
 type CCParams struct {
-	Model     string   `json:"model"`
-	Messages  []CCMsg  `json:"messages"`
-	Tools     []CCTool `json:"tools"`
-	System    string   `json:"system,omitempty"`
-	MaxTokens int      `json:"max_tokens"`
-	Stream    bool     `json:"stream"`
+	Model           string   `json:"model"`
+	Messages        []CCMsg  `json:"messages"`
+	Tools           []CCTool `json:"tools"`
+	System          string   `json:"system,omitempty"`
+	MaxTokens       int      `json:"max_tokens"`
+	Stream          bool     `json:"stream"`
+	ReasoningEffort string   `json:"reasoning_effort,omitempty"`
 }
 
 type CCMsg struct {

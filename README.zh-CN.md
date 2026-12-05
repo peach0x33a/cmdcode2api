@@ -297,6 +297,8 @@ deepseek-ai/deepseek-v4-flash       ✗ provider 前缀错误
 
 **支持的请求形式**：纯文本消息、多模态 content 数组、`stream: true` 的 SSE 流式响应、`stream: false` 的 JSON 响应。
 
+**思考等级**：`reasoning_effort` 会转发为 Command Code 的 `params.reasoning_effort`。可取值：`off`、`low`、`medium`、`high`、`xhigh`、`max`；`none` 映射为 `off`，`minimal` 映射为 `low`。省略该字段时沿用上游模型/服务商的默认等级。不支持的值返回 `400 invalid_request_error`。每个聊天请求会记录一行 `[CHAT] model=... reasoning_effort=...` 日志；别名会同时显示转发值和原始写法。
+
 **图片**：网关接受多种图片形态，并转换为 Command Code 图片块：
 
 - `{"type":"image_url","image_url":{"url":"data:image/...;base64,..."}}` —— 标准 OpenAI

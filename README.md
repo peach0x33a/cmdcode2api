@@ -297,6 +297,8 @@ deepseek-ai/deepseek-v4-flash       ✗ wrong provider prefix
 
 **Supported request styles:** plain text messages, multimodal content arrays, `stream: true` server-sent events, and `stream: false` JSON responses.
 
+**Reasoning effort:** `reasoning_effort` is forwarded to Command Code as `params.reasoning_effort`. Accepted values are `off`, `low`, `medium`, `high`, `xhigh`, and `max`; `none` maps to `off` and `minimal` maps to `low`. Omitting the field leaves the upstream model/provider default in effect. Unsupported values return `400 invalid_request_error`. Each chat request logs a `[CHAT] model=... reasoning_effort=...` line; aliases show the forwarded value plus the original spelling.
+
 **Images:** the gateway accepts several image shapes and converts them to Command Code image blocks:
 
 - `{"type":"image_url","image_url":{"url":"data:image/...;base64,..."}}` — standard OpenAI

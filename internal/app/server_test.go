@@ -127,6 +127,27 @@ func TestStatusRecorderCapturesExplicitAndImplicitStatus(t *testing.T) {
 	}
 }
 
+func TestReasoningEffortLogValue(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		requested string
+		forwarded string
+		want      string
+	}{
+		{name: "omitted", requested: "", forwarded: "", want: "default"},
+		{name: "direct", requested: "high", forwarded: "high", want: "high"},
+		{name: "case and space", requested: " High ", forwarded: "high", want: "high"},
+		{name: "none alias", requested: "none", forwarded: "off", want: "off (requested none)"},
+		{name: "minimal alias", requested: "minimal", forwarded: "low", want: "low (requested minimal)"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := reasoningEffortLogValue(tt.requested, tt.forwarded); got != tt.want {
+				t.Fatalf("reasoningEffortLogValue(%q, %q) = %q, want %q", tt.requested, tt.forwarded, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestFormatHTTPLogSanitizesControlCharacters(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 

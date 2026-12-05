@@ -80,6 +80,22 @@ func formatHTTPLog(method, path string, status int, duration time.Duration, remo
 	)
 }
 
+// reasoningEffortLogValue describes the thinking level actually forwarded to
+// Command Code. An empty forwarded value means the field was omitted, so the
+// upstream model/provider default applies. The client's original spelling is
+// appended only when normalization changed it, which makes aliases such as
+// "none" and "minimal" visible in the logs.
+func reasoningEffortLogValue(requested, forwarded string) string {
+	if forwarded == "" {
+		return "default"
+	}
+	requested = strings.TrimSpace(requested)
+	if requested == "" || strings.EqualFold(requested, forwarded) {
+		return forwarded
+	}
+	return forwarded + " (requested " + sanitizeLogField(requested) + ")"
+}
+
 func sanitizeLogField(value string) string {
 	if value == "" {
 		return value

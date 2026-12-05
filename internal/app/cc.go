@@ -244,6 +244,12 @@ func (c *CCClient) Send(ctx context.Context, req *ChatRequest) (*http.Response, 
 		return nil, nil, fmt.Errorf("marshal cc request: %w", err)
 	}
 
+	log.Printf("%s model=%s reasoning_effort=%s",
+		colorize("[CHAT]", ansiBlue),
+		sanitizeLogField(ccReq.Params.Model),
+		sanitizeLogField(reasoningEffortLogValue(req.ReasoningEffort, ccReq.Params.ReasoningEffort)),
+	)
+
 	pool := c.pool()
 	attempts := pool.EnabledCount()
 	if attempts == 0 {
@@ -580,6 +586,29 @@ const (
 	maximumCCMaxTokens = 200_000
 )
 
+// normalizeReasoningEffort maps OpenAI-style thinking levels onto the values
+// Command Code accepts in params.reasoning_effort. "none" and "minimal" are
+// client spellings of the lowest levels; an empty value is omitted so the
+// upstream model/provider default remains in effect.
+func normalizeReasoningEffort(value string) (string, error) {
+	effort := strings.ToLower(strings.TrimSpace(value))
+	switch effort {
+	case "":
+		return "", nil
+	case "none":
+		return "off", nil
+	case "minimal":
+		return "low", nil
+	case "off", "low", "medium", "high", "xhigh", "max":
+		return effort, nil
+	default:
+		return "", &invalidRequestError{message: fmt.Sprintf(
+			"unsupported reasoning_effort %q (use one of: off, low, medium, high, xhigh, max)",
+			value,
+		)}
+	}
+}
+
 func openAIToCC(req *ChatRequest) (CCRequest, error) {
 	tools := toolsToCC(req.Tools)
 	msgs, err := messagesToCC(req.Messages)
@@ -587,6 +616,10 @@ func openAIToCC(req *ChatRequest) (CCRequest, error) {
 		return CCRequest{}, err
 	}
 	system := extractSystem(req.Messages)
+	effort, err := normalizeReasoningEffort(req.ReasoningEffort)
+	if err != nil {
+		return CCRequest{}, err
+	}
 
 	cc := CCRequest{
 		Config: CCConfig{
@@ -601,12 +634,13 @@ func openAIToCC(req *ChatRequest) (CCRequest, error) {
 		Skills:         nil,
 		PermissionMode: "standard",
 		Params: CCParams{
-			Model:     resolveModelName(req.Model),
-			Messages:  msgs,
-			Tools:     tools,
-			System:    system,
-			MaxTokens: req.OutputTokenBudget(),
-			Stream:    true, // CC API 只支持流式
+			Model:           resolveModelName(req.Model),
+			Messages:        msgs,
+			Tools:           tools,
+			System:          system,
+			MaxTokens:       req.OutputTokenBudget(),
+			Stream:          true, // CC API 只支持流式
+			ReasoningEffort: effort,
 		},
 	}
 	// command-code's main agent, print mode, and subagents all request 64k

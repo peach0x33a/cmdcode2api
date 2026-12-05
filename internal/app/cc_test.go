@@ -87,6 +87,125 @@ func TestOpenAIToCCPreservesAndCapsExplicitMaxTokens(t *testing.T) {
 	}
 }
 
+func TestOpenAIToCCForwardsReasoningEffort(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "off", input: "off", want: "off"},
+		{name: "low", input: "low", want: "low"},
+		{name: "medium", input: "medium", want: "medium"},
+		{name: "high", input: "high", want: "high"},
+		{name: "xhigh", input: "xhigh", want: "xhigh"},
+		{name: "max", input: "max", want: "max"},
+		{name: "none alias", input: "none", want: "off"},
+		{name: "minimal alias", input: "minimal", want: "low"},
+		{name: "case and space", input: " High ", want: "high"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := openAIToCC(&ChatRequest{
+				Model:           "deepseek/deepseek-v4.1-flash",
+				Messages:        []Message{{Role: "user", Content: TextContent("hello")}},
+				ReasoningEffort: tt.input,
+			})
+			if err != nil {
+				t.Fatalf("convert: %v", err)
+			}
+			if got.Params.ReasoningEffort != tt.want {
+				t.Fatalf("reasoning_effort = %q, want %q", got.Params.ReasoningEffort, tt.want)
+			}
+			encoded, err := json.Marshal(got)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			if !strings.Contains(string(encoded), `"reasoning_effort":"`+tt.want+`"`) {
+				t.Fatalf("reasoning_effort missing from CC request: %s", encoded)
+			}
+		})
+	}
+}
+
+func TestOpenAIToCCOmitsEmptyReasoningEffort(t *testing.T) {
+	got, err := openAIToCC(&ChatRequest{
+		Model:    "deepseek/deepseek-v4.1-flash",
+		Messages: []Message{{Role: "user", Content: TextContent("hello")}},
+	})
+	if err != nil {
+		t.Fatalf("convert: %v", err)
+	}
+	encoded, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if strings.Contains(string(encoded), `"reasoning_effort"`) {
+		t.Fatalf("empty reasoning_effort must be omitted: %s", encoded)
+	}
+}
+
+func TestOpenAIToCCRejectsUnknownReasoningEffort(t *testing.T) {
+	_, err := openAIToCC(&ChatRequest{
+		Model:           "deepseek/deepseek-v4.1-flash",
+		Messages:        []Message{{Role: "user", Content: TextContent("hello")}},
+		ReasoningEffort: "ultra",
+	})
+	var invalid *invalidRequestError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("error = %v, want invalidRequestError", err)
+	}
+}
+
+func TestCCClientSendForwardsReasoningEffortOnWire(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "high", input: "high", want: "high"},
+		{name: "none alias", input: "none", want: "off"},
+		{name: "minimal alias", input: "minimal", want: "low"},
+		{name: "case and space", input: " High ", want: "high"},
+		{name: "omitted", input: "", want: ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var raw []byte
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, _ = io.ReadAll(r.Body)
+				_, _ = io.WriteString(w, `{}`)
+			}))
+			defer upstream.Close()
+
+			client := NewCCClient("test-key", upstream.URL)
+			resp, _, err := client.Send(context.Background(), &ChatRequest{
+				Model:           "deepseek/deepseek-v4.1-flash",
+				Messages:        []Message{{Role: "user", Content: TextContent("hello")}},
+				ReasoningEffort: tt.input,
+			})
+			if err != nil {
+				t.Fatalf("send: %v", err)
+			}
+			resp.Body.Close()
+
+			var payload struct {
+				Params map[string]any `json:"params"`
+			}
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				t.Fatalf("decode cc request: %v (body=%s)", err, raw)
+			}
+			got, present := payload.Params["reasoning_effort"]
+			if tt.want == "" {
+				if present {
+					t.Fatalf("reasoning_effort = %v, want omitted; body=%s", got, raw)
+				}
+				return
+			}
+			if !present || got != tt.want {
+				t.Fatalf("reasoning_effort = %v (present=%t), want %q; body=%s", got, present, tt.want, raw)
+			}
+		})
+	}
+}
+
 func TestMessagesToCCUsesStructuredToolHistory(t *testing.T) {
 	got, err := messagesToCC([]Message{
 		{

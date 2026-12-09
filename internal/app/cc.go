@@ -29,9 +29,11 @@ type CCClient struct {
 	BaseURL string
 	Client  *http.Client
 
-	// baseURLMu guards BaseURL and zdr, which the admin API can update at runtime.
-	baseURLMu sync.RWMutex
-	zdr       string
+	// baseURLMu guards BaseURL, zdr, and disableSessionID, which the admin API
+	// can update at runtime.
+	baseURLMu        sync.RWMutex
+	zdr              string
+	disableSessionID bool
 }
 
 func NewCCClient(apiKey, baseURL string) *CCClient {
@@ -75,6 +77,20 @@ func (c *CCClient) SetZDRMode(mode string) {
 	c.baseURLMu.Lock()
 	defer c.baseURLMu.Unlock()
 	c.zdr = norm
+}
+
+// SessionIDDisabled reports whether the upstream session identity is
+// suppressed for generation and web-tool requests.
+func (c *CCClient) SessionIDDisabled() bool {
+	c.baseURLMu.RLock()
+	defer c.baseURLMu.RUnlock()
+	return c.disableSessionID
+}
+
+func (c *CCClient) SetSessionIDDisabled(disabled bool) {
+	c.baseURLMu.Lock()
+	defer c.baseURLMu.Unlock()
+	c.disableSessionID = disabled
 }
 
 const defaultCmdZdrValue = "1"
@@ -249,7 +265,11 @@ func (c *CCClient) Send(ctx context.Context, req *ChatRequest) (*http.Response, 
 	}
 
 	sessionID := deriveSessionID(ctx, req, ccReq.Params.Model, ccReq.Params.System)
-	ccReq.ThreadID = sessionID
+	upstreamSessionID := sessionID
+	if c.SessionIDDisabled() {
+		upstreamSessionID = ""
+	}
+	ccReq.ThreadID = upstreamSessionID
 
 	body, err := json.Marshal(ccReq)
 	if err != nil {
@@ -303,7 +323,7 @@ func (c *CCClient) Send(ctx context.Context, req *ChatRequest) (*http.Response, 
 	var lastAcct *Account
 	for _, acct := range candidates {
 		lastAcct = acct
-		resp, err := c.doSend(ctx, body, acct.APIKey, c.effectiveZDR(ctx, acct), sessionID)
+		resp, err := c.doSend(ctx, body, acct.APIKey, c.effectiveZDR(ctx, acct), upstreamSessionID)
 		if err == nil {
 			acct.RecordSuccess()
 			return resp, acct, nil

@@ -545,6 +545,52 @@ func TestAdminSettingsZDR(t *testing.T) {
 	}
 }
 
+func TestAdminSettingsSessionIdentity(t *testing.T) {
+	srv, _, _, cfg, _, _ := newAdminTestEnv(t)
+
+	resp, payload := adminRequest(t, srv, "GET", "/admin/api/settings", "admin-pass-123", nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("GET settings status = %d", resp.StatusCode)
+	}
+	if got := payload["disable_session_identity"]; got != false {
+		t.Fatalf("initial disable_session_identity = %v, want false", got)
+	}
+
+	resp, payload = adminRequest(t, srv, "PUT", "/admin/api/settings", "admin-pass-123",
+		map[string]any{"disable_session_identity": true})
+	if resp.StatusCode != 200 {
+		t.Fatalf("PUT settings status = %d", resp.StatusCode)
+	}
+	settingsMap := payload["settings"].(map[string]any)
+	if got := settingsMap["disable_session_identity"]; got != true {
+		t.Fatalf("updated disable_session_identity = %v, want true", got)
+	}
+	if !cfg.SessionIdentityDisabled() {
+		t.Fatal("cfg.SessionIdentityDisabled() = false, want true")
+	}
+
+	saved, err := loadConfig(configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !saved.SessionIdentityDisabled() {
+		t.Fatal("persisted disable_session_identity = false, want true")
+	}
+
+	resp, payload = adminRequest(t, srv, "PUT", "/admin/api/settings", "admin-pass-123",
+		map[string]any{"disable_session_identity": false})
+	if resp.StatusCode != 200 {
+		t.Fatalf("PUT disable false status = %d", resp.StatusCode)
+	}
+	settingsMap = payload["settings"].(map[string]any)
+	if got := settingsMap["disable_session_identity"]; got != false {
+		t.Fatalf("disable_session_identity after disabling = %v, want false", got)
+	}
+	if cfg.SessionIdentityDisabled() {
+		t.Fatal("cfg.SessionIdentityDisabled() = true, want false")
+	}
+}
+
 func TestAdminAccountsIncludesAvailableModels(t *testing.T) {
 	srv, pool, _, _, usage, _ := newAdminTestEnv(t)
 

@@ -153,6 +153,9 @@ func (c *CCClient) sendWebTool(ctx context.Context, path string, body []byte) ([
 	}
 
 	sessionID := deriveWebToolSessionID(ctx)
+	if c.SessionIDDisabled() {
+		sessionID = ""
+	}
 	var lastErr error
 	for _, acct := range pool.AcquireOrder("") {
 		respBody, err := c.doWebToolPost(ctx, path, body, acct.APIKey, c.effectiveZDR(ctx, acct), sessionID)

@@ -753,43 +753,46 @@ func handleAdminSettingsGet(cfg *Config) http.HandlerFunc {
 
 func adminSettingsFrom(cfg *Config) adminSettings {
 	return adminSettings{
-		BaseURL:          cfg.UpstreamBaseURL(),
-		ExcludeModels:    cfg.Excludes(),
-		NewModelsDefault: cfg.NewModelsPolicy(),
-		ZDR:              cfg.ZDRMode(),
-		Host:             cfg.Host,
-		Port:             cfg.Port,
-		WebUI:            cfg.WebUIEnabled(),
-		AdminPasswordSet: cfg.adminPassword() != "",
+		BaseURL:                cfg.UpstreamBaseURL(),
+		ExcludeModels:          cfg.Excludes(),
+		NewModelsDefault:       cfg.NewModelsPolicy(),
+		ZDR:                    cfg.ZDRMode(),
+		DisableSessionIdentity: cfg.SessionIdentityDisabled(),
+		Host:                   cfg.Host,
+		Port:                   cfg.Port,
+		WebUI:                  cfg.WebUIEnabled(),
+		AdminPasswordSet:       cfg.adminPassword() != "",
 	}
 }
 
 type adminSettings struct {
-	BaseURL          string   `json:"base_url"`
-	ExcludeModels    []string `json:"exclude_models"`
-	NewModelsDefault string   `json:"new_models_default"`
-	ZDR              string   `json:"zdr"`
-	Host             string   `json:"host"`
-	Port             int      `json:"port"`
-	WebUI            bool     `json:"webui"`
-	AdminPasswordSet bool     `json:"admin_password_set"`
+	BaseURL                string   `json:"base_url"`
+	ExcludeModels          []string `json:"exclude_models"`
+	NewModelsDefault       string   `json:"new_models_default"`
+	ZDR                    string   `json:"zdr"`
+	DisableSessionIdentity bool     `json:"disable_session_identity"`
+	Host                   string   `json:"host"`
+	Port                   int      `json:"port"`
+	WebUI                  bool     `json:"webui"`
+	AdminPasswordSet       bool     `json:"admin_password_set"`
 }
 
 type adminSettingsUpdate struct {
-	BaseURL          *string   `json:"base_url"`
-	ExcludeModels    *[]string `json:"exclude_models"`
-	NewModelsDefault *string   `json:"new_models_default"`
-	ZDR              *string   `json:"zdr"`
-	Host             *string   `json:"host"`
-	Port             *int      `json:"port"`
-	WebUI            *bool     `json:"webui"`
-	AdminPassword    *string   `json:"admin_password"`
-	OldPassword      *string   `json:"old_password"`
+	BaseURL                *string   `json:"base_url"`
+	ExcludeModels          *[]string `json:"exclude_models"`
+	NewModelsDefault       *string   `json:"new_models_default"`
+	ZDR                    *string   `json:"zdr"`
+	DisableSessionIdentity *bool     `json:"disable_session_identity"`
+	Host                   *string   `json:"host"`
+	Port                   *int      `json:"port"`
+	WebUI                  *bool     `json:"webui"`
+	AdminPassword          *string   `json:"admin_password"`
+	OldPassword            *string   `json:"old_password"`
 }
 
-// handleAdminSettingsPut applies settings. exclude_models, base_url, and the
-// admin password take effect immediately; host, port, and webui need a
-// restart, which the response reports back.
+// handleAdminSettingsPut applies settings. exclude_models, base_url,
+// disable_session_identity, and the admin password take effect immediately;
+// host, port, and webui need a restart, which the response reports back.
 func handleAdminSettingsPut(cfg *Config, cc *CCClient, pool *AccountPool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body adminSettingsUpdate
@@ -839,6 +842,10 @@ func handleAdminSettingsPut(cfg *Config, cc *CCClient, pool *AccountPool) http.H
 			}
 			cfg.SetZDRMode(mode)
 			cc.SetZDRMode(mode)
+		}
+		if body.DisableSessionIdentity != nil {
+			cfg.SetSessionIdentityDisabled(*body.DisableSessionIdentity)
+			cc.SetSessionIDDisabled(*body.DisableSessionIdentity)
 		}
 		if body.AdminPassword != nil {
 			password := strings.TrimSpace(*body.AdminPassword)

@@ -103,10 +103,14 @@ type Config struct {
 	ExcludeModels    []string `yaml:"exclude_models"`
 	ExposeModels     []string `yaml:"expose_models,omitempty"`
 	NewModelsDefault string   `yaml:"new_models_default,omitempty"`
-	Debug            bool     `yaml:"-"` // runtime flag, not persisted
+	// DisableSessionIdentity stops sending x-session-id and body.threadId to
+	// the upstream. Default false keeps the sticky conversation identity.
+	DisableSessionIdentity bool `yaml:"disable_session_identity,omitempty"`
+	Debug                  bool `yaml:"-"` // runtime flag, not persisted
 
 	// mu guards the fields that the admin API mutates while request handlers
-	// read them (ExcludeModels, ExposeModels, NewModelsDefault, CommandCode.BaseURL, AdminPassword).
+	// read them (ExcludeModels, ExposeModels, NewModelsDefault,
+	// DisableSessionIdentity, CommandCode.BaseURL, AdminPassword).
 	mu sync.RWMutex
 }
 
@@ -155,6 +159,20 @@ func (c *Config) SetNewModelsDefault(policy string) {
 	} else {
 		c.NewModelsDefault = NewModelsExpose
 	}
+}
+
+// SessionIdentityDisabled reports whether upstream requests should omit
+// x-session-id and body.threadId.
+func (c *Config) SessionIdentityDisabled() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.DisableSessionIdentity
+}
+
+func (c *Config) SetSessionIdentityDisabled(disabled bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.DisableSessionIdentity = disabled
 }
 
 func (c *Config) IsModelExposed(model string) bool {

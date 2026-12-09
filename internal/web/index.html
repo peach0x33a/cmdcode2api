@@ -1391,6 +1391,14 @@
                 </div>
                 <div class="field-hint" data-i18n="set.zdrHint">Controls X-Cmd-Zdr for accounts set to Follow global: Off omits it, On sends 1, and Passthrough forwards the client's X-Cmd-Zdr header.</div>
               </div>
+              <div class="field">
+                <span class="cap" style="display:block;color:var(--text-dim);font-size:12.5px;margin-bottom:6px" data-i18n="set.sessionIdentity">Disable session identity</span>
+                <div class="seg compact" id="set-session-identity-seg" role="group">
+                  <button type="button" data-val="false" data-i18n="set.sessionIdentityOff">Off</button>
+                  <button type="button" data-val="true" data-i18n="set.sessionIdentityOn">On</button>
+                </div>
+                <div class="field-hint" data-i18n="set.sessionIdentityHint">When enabled, requests no longer send X-Session-Id or threadId. According to issue #21 reports and maintainer testing, disabling session identity may improve TPS, but it may also make requests easier to identify. Cache hits will be decided by the upstream.</div>
+              </div>
             </div>
           </div>
 
@@ -1906,6 +1914,10 @@ const I18N = {
     "set.zdrOff": "Off",
     "set.zdrPassthrough": "Passthrough",
     "set.zdrHint": "Controls X-Cmd-Zdr for accounts set to Follow global: Off omits it, On sends 1, and Passthrough forwards the client's X-Cmd-Zdr header.",
+    "set.sessionIdentity": "Disable session identity",
+    "set.sessionIdentityOff": "Off",
+    "set.sessionIdentityOn": "On",
+    "set.sessionIdentityHint": "When enabled, requests no longer send X-Session-Id or threadId. According to issue #21 reports and maintainer testing, disabling session identity may improve TPS, but it may also make requests easier to identify. Cache hits will be decided by the upstream.",
     "set.listenerTitle": "Service listener",
     "set.listenerDesc": "Requires a service restart to take effect.",
     "set.host": "Host",
@@ -2228,6 +2240,10 @@ const I18N = {
     "set.zdrOff": "关",
     "set.zdrPassthrough": "透传",
     "set.zdrHint": "控制「跟随全局」账号的 X-Cmd-Zdr 行为：关不发送、开强制发送 1、透传则按客户端请求头 X-Cmd-Zdr 原样转发。",
+    "set.sessionIdentity": "关闭会话身份标识符",
+    "set.sessionIdentityOff": "关闭",
+    "set.sessionIdentityOn": "开启",
+    "set.sessionIdentityHint": "开启后不再发送 X-Session-Id 和 threadId。据 issues #21 反馈及维护者实测，关闭后疑似可提升 TPS，但会带来被识别的风险。同时缓存命中将由上游自行决定。",
     "set.listenerTitle": "服务监听",
     "set.listenerDesc": "修改后需重启服务方可生效。",
     "set.host": "监听地址",
@@ -2375,6 +2391,7 @@ const state = {
   settingsWebUI: true,
   settingsNewModelsDefault: "expose",
   settingsZDR: "off",
+  settingsDisableSessionIdentity: false,
   editingAccount: null,
   editingAccountZDR: "inherit",
   restartFields: [],
@@ -4003,6 +4020,15 @@ function setZDRSeg(mode) {
   }
 }
 
+function setSessionIdentitySeg(disabled) {
+  state.settingsDisableSessionIdentity = Boolean(disabled);
+  for (const b of document.querySelectorAll("#set-session-identity-seg button")) {
+    const active = (b.dataset.val === "true") === state.settingsDisableSessionIdentity;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-pressed", active ? "true" : "false");
+  }
+}
+
 function getCurrentSettingsDraft() {
   return {
     base_url: $("#set-baseurl").value.trim(),
@@ -4011,6 +4037,7 @@ function getCurrentSettingsDraft() {
     webui: state.settingsWebUI,
     new_models_default: state.settingsNewModelsDefault,
     zdr: state.settingsZDR,
+    disable_session_identity: state.settingsDisableSessionIdentity,
   };
 }
 
@@ -4025,6 +4052,7 @@ function getSettingsDirtyCount() {
   if (cur.webui !== snap.webui) n++;
   if (cur.new_models_default !== snap.new_models_default) n++;
   if (cur.zdr !== snap.zdr) n++;
+  if (cur.disable_session_identity !== snap.disable_session_identity) n++;
   return n;
 }
 
@@ -4088,6 +4116,7 @@ function applySettingsSnapshot(snap) {
   setWebUISeg(snap.webui);
   setNewModelsSeg(snap.new_models_default);
   setZDRSeg(snap.zdr);
+  setSessionIdentitySeg(snap.disable_session_identity);
 }
 
 function discardSettings() {
@@ -4109,6 +4138,7 @@ async function loadSettings() {
       webui: Boolean(s.webui),
       new_models_default: s.new_models_default === "hide" ? "hide" : "expose",
       zdr: normalizeGlobalZDR(s.zdr),
+      disable_session_identity: Boolean(s.disable_session_identity),
     };
     state.settingsSnapshot = snap;
     state.settingsLoaded = true;
@@ -4164,6 +4194,7 @@ async function saveSettings() {
       webui: s.webui !== undefined ? Boolean(s.webui) : body.webui,
       new_models_default: (s.new_models_default || body.new_models_default) === "hide" ? "hide" : "expose",
       zdr: s.zdr !== undefined ? normalizeGlobalZDR(s.zdr) : body.zdr,
+      disable_session_identity: s.disable_session_identity !== undefined ? Boolean(s.disable_session_identity) : body.disable_session_identity,
     };
     applySettingsSnapshot(state.settingsSnapshot);
     state.restartFields = r.restart_required || [];
@@ -4342,6 +4373,8 @@ document.addEventListener("click", async e => {
   if (newModelsBtn) { setNewModelsSeg(newModelsBtn.dataset.val); updateSettingsDirtyUI(); return; }
   const zdrBtn = e.target.closest("#set-zdr-seg button");
   if (zdrBtn) { setZDRSeg(zdrBtn.dataset.val); updateSettingsDirtyUI(); return; }
+  const sessionIdentityBtn = e.target.closest("#set-session-identity-seg button");
+  if (sessionIdentityBtn) { setSessionIdentitySeg(sessionIdentityBtn.dataset.val === "true"); updateSettingsDirtyUI(); return; }
   const acctZdrBtn = e.target.closest("#acct-edit-zdr-seg button");
   if (acctZdrBtn) { setAccountEditZDRSeg(acctZdrBtn.dataset.val); return; }
 

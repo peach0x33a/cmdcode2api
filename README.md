@@ -131,6 +131,7 @@ api_keys:
     key: ccgw-another-client-key
 admin_password: kR7vBn2xQm9T
 webui: true
+disable_session_identity: false
 commandcode:
   base_url: https://api.commandcode.ai
   accounts:
@@ -154,6 +155,7 @@ Fields:
 - `api_keys` — local bearer keys that clients use to call this gateway. Requests and token usage are tracked per key. Manage them in the WebUI; changes apply immediately and persist here.
 - `admin_password` — password for the WebUI admin API. Generated on first start when empty and printed once.
 - `webui` — set to `false` to disable serving the embedded WebUI and admin API entirely.
+- `disable_session_identity` — when `true`, upstream requests omit `X-Session-Id` and the body `threadId` (generation and web-tool calls). Defaults to `false`. Per issue #21 reports and maintainer testing, disabling it may improve TPS on some routes, but may make requests easier to identify; cache hits are then decided by the upstream.
 - `commandcode.accounts` — list of Command Code credentials. Requests rotate across enabled accounts (see below). The legacy single-key field `commandcode.api_key` is still accepted and migrated to a one-entry list on load.
 - `commandcode.base_url` — Command Code API base URL.
 - `host` — HTTP listen host. Defaults to `localhost`; use `0.0.0.0` to listen on all interfaces.

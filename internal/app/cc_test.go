@@ -656,6 +656,62 @@ func TestPerConversationSessionIDAffinity(t *testing.T) {
 	}
 }
 
+func TestCCClientSendOmitsSessionIdentityWhenDisabled(t *testing.T) {
+	var got http.Header
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	client := NewCCClient("cc-key", srv.URL)
+	client.SetSessionIDDisabled(true)
+
+	req := &ChatRequest{
+		Model:    "claude-sonnet-4-5",
+		Messages: []Message{{Role: "user", Content: TextContent("hi")}},
+	}
+	resp, _, err := client.Send(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Send with session identity disabled: %v", err)
+	}
+	resp.Body.Close()
+
+	if sid := got.Get("x-session-id"); sid != "" {
+		t.Errorf("x-session-id = %q, want omitted", sid)
+	}
+	if _, ok := gotBody["threadId"]; ok {
+		t.Errorf("body.threadId = %v, want omitted", gotBody["threadId"])
+	}
+	if got.Get("x-project-slug") != ccProjectSlug {
+		t.Errorf("x-project-slug = %q, want %q", got.Get("x-project-slug"), ccProjectSlug)
+	}
+	if got.Get("x-taste-learning") != ccTasteLearning {
+		t.Errorf("x-taste-learning = %q, want %q", got.Get("x-taste-learning"), ccTasteLearning)
+	}
+
+	// Turning the setting back off restores the session identity.
+	got = nil
+	gotBody = nil
+	client.SetSessionIDDisabled(false)
+	resp, _, err = client.Send(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Send with session identity enabled: %v", err)
+	}
+	resp.Body.Close()
+
+	sid := got.Get("x-session-id")
+	if !isUUID(sid) {
+		t.Errorf("x-session-id = %q, want valid UUID after re-enabling", sid)
+	}
+	if threadID, _ := gotBody["threadId"].(string); threadID != sid {
+		t.Errorf("body.threadId = %q, want %q after re-enabling", threadID, sid)
+	}
+}
+
 func TestOpenAIToCCTemperature(t *testing.T) {
 	zero := 0.0
 	mid := 0.7

@@ -131,6 +131,7 @@ api_keys:
     key: ccgw-another-client-key
 admin_password: kR7vBn2xQm9T
 webui: true
+disable_session_identity: false
 commandcode:
   base_url: https://api.commandcode.ai
   accounts:
@@ -154,6 +155,7 @@ exclude_models:
 - `api_keys`：调用本网关的客户端密钥列表，每把密钥独立统计请求与 token 用量。可在 WebUI 中管理，改动即时生效并写回本文件。
 - `admin_password`：WebUI 管理 API 的密码；为空时首次启动自动生成并打印一次。
 - `webui`：设为 `false` 可完全不托管内嵌 WebUI 与管理 API。
+- `disable_session_identity`：设为 `true` 后，发往上游的生成请求与 web-tool 请求不再携带 `X-Session-Id` 和 body 里的 `threadId`。默认 `false`。据 issues #21 反馈及维护者实测，关闭后在某些线路上疑似可提升 TPS，但会带来被识别的风险；缓存命中将由上游自行决定。
 - `commandcode.accounts`：Command Code 账号列表，请求在其间轮换（见下）。旧的 `commandcode.api_key` 单 Key 写法仍然识别，加载时自动迁移为单账号列表。
 - `commandcode.base_url`：Command Code API 地址。
 - `host`：HTTP 监听地址，默认 `localhost`；对外监听设置为 `0.0.0.0`。

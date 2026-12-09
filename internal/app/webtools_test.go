@@ -232,6 +232,31 @@ func TestHandleWebFetchFormatsAndFreshSessionID(t *testing.T) {
 	}
 }
 
+func TestHandleWebFetchOmitsSessionIDWhenDisabled(t *testing.T) {
+	var gotSession string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotSession = r.Header.Get("x-session-id")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"url":"https://example.com","content":"ok"}`))
+	}))
+	defer upstream.Close()
+
+	cc := NewCCClient("cc-fetch-key", upstream.URL)
+	cc.SetSessionIDDisabled(true)
+	handler := handleWebFetch(cc)
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/web-fetch", strings.NewReader(`{"url":"https://example.com"}`))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if gotSession != "" {
+		t.Fatalf("x-session-id = %q, want omitted", gotSession)
+	}
+}
+
 func TestHandleWebToolsPoolFailoverAndErrorNormalization(t *testing.T) {
 	t.Run("failover from rate-limited first account to second", func(t *testing.T) {
 		var attempts atomic.Int32

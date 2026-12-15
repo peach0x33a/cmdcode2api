@@ -1585,3 +1585,86 @@ func TestHandleNonStreamRecordsPartialUsageOnEarlyError(t *testing.T) {
 			usage.CacheReadTokens.Load(), usage.CacheWriteTokens.Load())
 	}
 }
+
+func TestNormalizeUpstreamErrorUpgradeRequired(t *testing.T) {
+	// Nested error object with minVersion.
+	nestedBody, _ := json.Marshal(map[string]any{
+		"error": map[string]any{
+			"code":       "upgrade_required",
+			"message":    "CLI version too old",
+			"minVersion": "1.97.0",
+		},
+	})
+	gotNested := normalizeUpstreamError(http.StatusUpgradeRequired, nestedBody, http.Header{})
+	if gotNested.Code != "upgrade_required" || gotNested.MinVersion != "1.97.0" || gotNested.Message != "CLI version too old" {
+		t.Fatalf("nested = %+v", gotNested)
+	}
+	if !strings.Contains(gotNested.Error(), "min_version=1.97.0") {
+		t.Fatalf("Error() = %q, want min_version=1.97.0", gotNested.Error())
+	}
+
+	// Top-level fields with minVersion.
+	topBody, _ := json.Marshal(map[string]any{
+		"code":       "upgrade_required",
+		"message":    "Please update",
+		"minVersion": " 1.98.0 ",
+	})
+	gotTop := normalizeUpstreamError(http.StatusForbidden, topBody, http.Header{})
+	if gotTop.Code != "upgrade_required" || gotTop.MinVersion != "1.98.0" {
+		t.Fatalf("top = %+v", gotTop)
+	}
+
+	// Bare HTTP 426 without explicit code defaults to upgrade_required.
+	gotBare := normalizeUpstreamError(http.StatusUpgradeRequired, []byte("Upgrade Required"), http.Header{})
+	if gotBare.Code != "upgrade_required" || gotBare.Type != "api_error" {
+		t.Fatalf("bare 426 = %+v", gotBare)
+	}
+}
+
+func TestShouldFailoverUpgradeRequired(t *testing.T) {
+	for _, status := range []int{http.StatusUpgradeRequired, http.StatusForbidden, http.StatusBadRequest} {
+		err := &upstreamAPIError{
+			Status:     status,
+			Code:       "upgrade_required",
+			Message:    "upgrade",
+			MinVersion: "1.97.0",
+		}
+		if shouldFailover(err) {
+			t.Fatalf("shouldFailover(status=%d, upgrade_required) = true, want false", status)
+		}
+	}
+	if shouldFailover(&upstreamAPIError{Status: http.StatusUpgradeRequired, Message: "upgrade"}) {
+		t.Fatalf("shouldFailover(426) = true, want false")
+	}
+}
+
+func TestCCClientSendUpgradeRequiredSkipsFailoverAndFailureRecording(t *testing.T) {
+	var attempts int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		w.WriteHeader(http.StatusUpgradeRequired)
+		_, _ = w.Write([]byte(`{"error":{"code":"upgrade_required","message":"Please upgrade","minVersion":"1.97.0"}}`))
+	}))
+	defer srv.Close()
+
+	pool := poolWithKeys("key-a", "key-b")
+	client := NewCCClientWithPool(pool, srv.URL)
+
+	_, _, err := client.Send(context.Background(), chatRequestForTest())
+	var upErr *upstreamAPIError
+	if !errors.As(err, &upErr) {
+		t.Fatalf("err = %v, want *upstreamAPIError", err)
+	}
+	if upErr.Code != "upgrade_required" || upErr.MinVersion != "1.97.0" {
+		t.Fatalf("upErr = %+v, want code=upgrade_required minVersion=1.97.0", upErr)
+	}
+	if attempts != 1 {
+		t.Fatalf("attempts = %d, want 1 (no failover on upgrade_required)", attempts)
+	}
+	for _, k := range []string{"key-a", "key-b"} {
+		acct := pool.Get(accountID(k))
+		if acct.Errors.Load() != 0 || acct.View().LastError != "" {
+			t.Fatalf("account %s recorded unexpected failure: errors=%d view=%+v", acct.Name, acct.Errors.Load(), acct.View())
+		}
+	}
+}

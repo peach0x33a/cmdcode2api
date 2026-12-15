@@ -163,7 +163,9 @@ func (c *CCClient) sendWebTool(ctx context.Context, path string, body []byte) ([
 			acct.RecordSuccess()
 			return respBody, nil
 		}
-		acct.RecordFailure(err)
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && !isUpgradeRequiredError(err) {
+			acct.RecordFailure(err)
+		}
 		if !shouldFailover(err) {
 			return nil, err
 		}

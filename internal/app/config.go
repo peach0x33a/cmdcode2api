@@ -106,6 +106,7 @@ type Config struct {
 	// DisableSessionIdentity stops sending x-session-id and body.threadId to
 	// the upstream. Default false keeps the sticky conversation identity.
 	DisableSessionIdentity bool `yaml:"disable_session_identity,omitempty"`
+	NoAuth                 bool `yaml:"no_auth,omitempty"`
 	Debug                  bool `yaml:"-"` // runtime flag, not persisted
 
 	// mu guards the fields that the admin API mutates while request handlers

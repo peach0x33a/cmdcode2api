@@ -82,6 +82,10 @@ func authMiddleware(cfg *Config, keys *ClientKeyPool) func(http.Handler) http.Ha
 				next.ServeHTTP(w, r)
 				return
 			}
+			if cfg != nil && cfg.NoAuth {
+				next.ServeHTTP(w, r)
+				return
+			}
 			auth := r.Header.Get("Authorization")
 			if !strings.HasPrefix(auth, "Bearer ") {
 				writeError(w, 401, "authentication_error", "missing Authorization header")

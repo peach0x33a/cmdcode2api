@@ -27,6 +27,7 @@ func Run() {
 	host := flag.String("host", "", "HTTP listen host，例如 localhost 或 0.0.0.0")
 	port := flag.Int("port", 0, "HTTP listen port")
 	debug := flag.Bool("debug", false, "print request body and all CC SSE events to stderr")
+	noAuth := flag.Bool("no-auth", false, "disable local client API key authentication")
 	version := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -154,6 +155,9 @@ Use the local client key above as the Bearer token for your OpenAI client.
 	if *debug {
 		cfg.Debug = true
 		debugMode = true
+	}
+	if *noAuth {
+		cfg.NoAuth = true
 	}
 
 	// 日志同时写入环形缓冲，供 WebUI 查看

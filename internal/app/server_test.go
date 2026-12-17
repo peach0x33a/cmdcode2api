@@ -93,6 +93,23 @@ func TestCorsPreflightBypassesAuth(t *testing.T) {
 	}
 }
 
+func TestAuthMiddlewareNoAuthBypassesAuth(t *testing.T) {
+	cfg := &Config{APIKey: "secret", NoAuth: true}
+	called := false
+	handler := authMiddleware(cfg, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if !called || rec.Code != http.StatusOK {
+		t.Fatalf("called=%v status=%d, want true and 200", called, rec.Code)
+	}
+}
+
 func TestAvailableModelsUsesCatalog(t *testing.T) {
 	modelCatalog = []ModelInfo{
 		{ID: "test-model-1", Object: "model", Created: 1700000000, OwnedBy: "commandcode"},

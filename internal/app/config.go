@@ -106,7 +106,15 @@ type Config struct {
 	// DisableSessionIdentity stops sending x-session-id and body.threadId to
 	// the upstream. Default false keeps the sticky conversation identity.
 	DisableSessionIdentity bool `yaml:"disable_session_identity,omitempty"`
-	Debug                  bool `yaml:"-"` // runtime flag, not persisted
+	// NoAuth disables local client Bearer API key authentication on API routes
+	// (/v1/*). It does not affect /webui or /admin/* admin_password auth.
+	// When enabled, the server only binds to localhost or 127.0.0.1 unless
+	// --allow-remote-no-auth is explicitly passed at startup.
+	NoAuth bool `yaml:"no_auth,omitempty"`
+	// Runtime CLI flags, never persisted by saveConfig.
+	noAuthRuntime     bool `yaml:"-"`
+	allowRemoteNoAuth bool `yaml:"-"`
+	Debug             bool `yaml:"-"` // runtime flag, not persisted
 
 	// mu guards the fields that the admin API mutates while request handlers
 	// read them (ExcludeModels, ExposeModels, NewModelsDefault,
@@ -173,6 +181,41 @@ func (c *Config) SetSessionIdentityDisabled(disabled bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.DisableSessionIdentity = disabled
+}
+
+// AuthDisabled reports whether local client Bearer authentication is disabled
+// via config.yaml (no_auth) or the runtime --no-auth CLI flag.
+func (c *Config) AuthDisabled() bool {
+	if c == nil {
+		return false
+	}
+	return c.NoAuth || c.noAuthRuntime
+}
+
+// isNoAuthDefaultHost reports whether host is explicitly allowed under no-auth
+// mode without passing --allow-remote-no-auth.
+func isNoAuthDefaultHost(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "localhost", "127.0.0.1":
+		return true
+	default:
+		return false
+	}
+}
+
+// validateNoAuthHost ensures no-auth mode only binds to localhost or 127.0.0.1
+// unless --allow-remote-no-auth is set.
+func validateNoAuthHost(cfg *Config) error {
+	if cfg == nil || !cfg.AuthDisabled() {
+		return nil
+	}
+	if isNoAuthDefaultHost(cfg.Host) || cfg.allowRemoteNoAuth {
+		return nil
+	}
+	return fmt.Errorf(
+		"refusing to run with no-auth enabled on host %q: default allowed hosts are localhost and 127.0.0.1; pass --allow-remote-no-auth to bind another address",
+		cfg.Host,
+	)
 }
 
 func (c *Config) IsModelExposed(model string) bool {

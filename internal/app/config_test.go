@@ -130,3 +130,43 @@ func TestWriteConfigTemplateDefaultExclusionLoadsActive(t *testing.T) {
 		}
 	}
 }
+
+func TestNoAuthConfigYAMLAndRuntimeFlagsNotPersisted(t *testing.T) {
+	var cfg Config
+	if err := yaml.Unmarshal([]byte("no_auth: true\n"), &cfg); err != nil {
+		t.Fatalf("unmarshal error: %v", err)
+	}
+	if !cfg.NoAuth || !cfg.AuthDisabled() {
+		t.Fatalf("NoAuth=%v AuthDisabled=%v, want true/true", cfg.NoAuth, cfg.AuthDisabled())
+	}
+
+	tmp := t.TempDir() + "/config.yaml"
+	runtimeOnly := &Config{
+		Host:              "localhost",
+		Port:              11434,
+		noAuthRuntime:     true,
+		allowRemoteNoAuth: true,
+	}
+	if !runtimeOnly.AuthDisabled() {
+		t.Fatal("AuthDisabled() should be true when noAuthRuntime is set")
+	}
+	if err := saveConfig(tmp, runtimeOnly); err != nil {
+		t.Fatalf("saveConfig: %v", err)
+	}
+	data, err := os.ReadFile(tmp)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	content := string(data)
+	if strings.Contains(content, "no_auth") || strings.Contains(content, "allow_remote_no_auth") {
+		t.Fatalf("runtime no-auth flags must not be persisted to config.yaml:\n%s", content)
+	}
+
+	loaded, err := loadConfig(tmp)
+	if err != nil {
+		t.Fatalf("loadConfig: %v", err)
+	}
+	if loaded.NoAuth || loaded.AuthDisabled() {
+		t.Fatalf("loaded NoAuth=%v AuthDisabled=%v, want false/false", loaded.NoAuth, loaded.AuthDisabled())
+	}
+}

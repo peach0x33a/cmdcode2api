@@ -316,6 +316,14 @@ type UsageSnapshotEntry struct {
 	CacheWriteTokens int64 `json:"cache_write_tokens"`
 }
 
+func (e UsageSnapshotEntry) hasData() bool {
+	return e.Requests > 0 ||
+		e.PromptTokens > 0 ||
+		e.CompletionTokens > 0 ||
+		e.CacheReadTokens > 0 ||
+		e.CacheWriteTokens > 0
+}
+
 // persistedUsage is the on-disk shape of usage.json: the public usage
 // snapshot plus per-account quota snapshots, which stay out of UsageSnapshot
 // so they never reach the unauthenticated /usage endpoint.

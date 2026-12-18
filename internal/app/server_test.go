@@ -99,8 +99,8 @@ func TestAuthMiddlewareNoAuthBypassesAuth(t *testing.T) {
 		called := false
 		handler := authMiddleware(cfg, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			called = true
-			if got := clientKeyIDFrom(r.Context()); got != "" {
-				t.Fatalf("clientKeyID = %q, want empty", got)
+			if got := clientKeyIDFrom(r.Context()); got != noAuthClientKeyID {
+				t.Fatalf("clientKeyID = %q, want %q", got, noAuthClientKeyID)
 			}
 			w.WriteHeader(http.StatusOK)
 		}))
@@ -122,8 +122,8 @@ func TestAuthMiddlewareNoAuthBypassesAuth(t *testing.T) {
 		}
 		cfg := &Config{NoAuth: true}
 		handler := authMiddleware(cfg, pool)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if got := clientKeyIDFrom(r.Context()); got != "" {
-				t.Fatalf("clientKeyID = %q, want empty", got)
+			if got := clientKeyIDFrom(r.Context()); got != noAuthClientKeyID {
+				t.Fatalf("clientKeyID = %q, want %q", got, noAuthClientKeyID)
 			}
 			w.WriteHeader(http.StatusOK)
 		}))

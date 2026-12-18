@@ -1932,6 +1932,7 @@ const I18N = {
     "keys.confirmDelete": "Delete key \"{name}\"? Clients using it will lose access immediately.",
     "keys.deleted": "Key deleted.",
     "keys.copied": "Key copied.",
+    "keys.noAuthBadge": "No auth",
 
     "set.security": "Admin password",
     "set.runtimeTitle": "Runtime & models",
@@ -2277,6 +2278,7 @@ const I18N = {
     "keys.confirmDelete": "确定删除密钥「{name}」？使用该密钥的客户端将立即失去访问权限。",
     "keys.deleted": "密钥已删除。",
     "keys.copied": "密钥已复制。",
+    "keys.noAuthBadge": "免鉴权",
 
     "set.security": "管理密码",
     "set.runtimeTitle": "运行与模型策略",
@@ -2437,6 +2439,7 @@ const state = {
   modelSaveStatus: "idle",
   modelSaveError: "",
   keys: null,
+  noAuthUsage: null,
   keysError: "",
   revealedKeyValues: new Map(),
   settingsLoaded: false,
@@ -3936,6 +3939,16 @@ function setModelsExposure(items, exposed) {
 
 /* ---------- client keys ---------- */
 
+function hasUsageData(entry) {
+  return Boolean(entry && (
+    (entry.requests || 0) > 0 ||
+    (entry.prompt_tokens || 0) > 0 ||
+    (entry.completion_tokens || 0) > 0 ||
+    (entry.cache_read_tokens || 0) > 0 ||
+    (entry.cache_write_tokens || 0) > 0
+  ));
+}
+
 function renderKeys() {
   const box = $("#ck-table");
   if (state.keys === null) {
@@ -3950,10 +3963,23 @@ function renderKeys() {
     return;
   }
   const keys = state.keys;
-  if (!keys.length) {
+  const noAuth = hasUsageData(state.noAuthUsage) ? state.noAuthUsage : null;
+  if (!keys.length && !noAuth) {
     box.innerHTML = `<div class="empty-state"><div class="edesc">${esc(t("keys.empty"))}</div></div>`;
     return;
   }
+  const noAuthRow = noAuth ? (() => {
+    const tokens = (noAuth.prompt_tokens || 0) + (noAuth.completion_tokens || 0);
+    return `<tr>
+      <td><strong>no-auth</strong></td>
+      <td class="mono dim">—</td>
+      <td><span class="badge neutral">${esc(t("keys.noAuthBadge"))}</span></td>
+      <td class="num">${fmtInt(noAuth.requests)}</td>
+      <td class="num">${fmtTokens(tokens)}</td>
+      <td class="nowrap dim">—</td>
+      <td class="dim" style="text-align:right">—</td>
+    </tr>`;
+  })() : "";
   box.innerHTML = `
   <table>
     <thead><tr>
@@ -3982,6 +4008,7 @@ function renderKeys() {
         </div></td>
       </tr>`;
     }).join("")}
+    ${noAuthRow}
     </tbody>
   </table>`;
 }
@@ -3990,6 +4017,7 @@ async function loadKeys() {
   try {
     const r = await api("/admin/api/keys");
     state.keys = r.keys || [];
+    state.noAuthUsage = r.no_auth || null;
     state.keysError = "";
     renderKeys();
   } catch (e) {

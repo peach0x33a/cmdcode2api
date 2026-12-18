@@ -701,3 +701,38 @@ func TestAdminMoatCreditsSettingsAndAccountPatch(t *testing.T) {
 		t.Fatalf("persisted accounts = %+v, want moat_credits=on", loaded.CommandCode.Accounts)
 	}
 }
+
+func TestAdminKeysListNoAuthUsageOnlyWhenPresent(t *testing.T) {
+	srv, _, _, _, usage, _ := newAdminTestEnv(t)
+
+	// Without any no-auth traffic, "no_auth" is omitted from /admin/api/keys and /usage.
+	resp, emptyBody := adminRequest(t, srv, "GET", "/admin/api/keys", "admin-pass-123", nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("GET keys status = %d", resp.StatusCode)
+	}
+	if _, ok := emptyBody["no_auth"]; ok {
+		t.Fatalf("expected no_auth to be omitted when empty, got %v", emptyBody["no_auth"])
+	}
+	if _, ok := usage.Snapshot().ClientKeys[noAuthClientKeyID]; ok {
+		t.Fatalf("expected client_keys[%q] to be omitted when empty", noAuthClientKeyID)
+	}
+
+	// Recording under noAuthClientKeyID exposes it in both /usage and /admin/api/keys.
+	usage.RecorderFor(nil, noAuthClientKeyID).Record(12, 8, 3, 1)
+	snap := usage.Snapshot()
+	if got := snap.ClientKeys[noAuthClientKeyID]; got.Requests != 1 || got.PromptTokens != 12 || got.CompletionTokens != 8 || got.CacheReadTokens != 3 || got.CacheWriteTokens != 1 {
+		t.Fatalf("unexpected client_keys[no-auth]: %+v", got)
+	}
+
+	resp, populated := adminRequest(t, srv, "GET", "/admin/api/keys", "admin-pass-123", nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("GET keys status = %d", resp.StatusCode)
+	}
+	noAuth, ok := populated["no_auth"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected no_auth object, got %#v", populated["no_auth"])
+	}
+	if int(noAuth["requests"].(float64)) != 1 || int(noAuth["prompt_tokens"].(float64)) != 12 || int(noAuth["completion_tokens"].(float64)) != 8 {
+		t.Fatalf("unexpected no_auth usage payload: %+v", noAuth)
+	}
+}

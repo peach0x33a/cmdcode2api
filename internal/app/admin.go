@@ -604,7 +604,11 @@ func adminKeyViews(keys *ClientKeyPool, usage *UsageTracker) []adminKey {
 
 func handleAdminKeysList(keys *ClientKeyPool, usage *UsageTracker) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		writeAdminJSON(w, 200, map[string]any{"keys": adminKeyViews(keys, usage)})
+		payload := map[string]any{"keys": adminKeyViews(keys, usage)}
+		if noAuthUsage := usage.ClientKeyUsage(noAuthClientKeyID); noAuthUsage.hasData() {
+			payload["no_auth"] = noAuthUsage
+		}
+		writeAdminJSON(w, 200, payload)
 	}
 }
 

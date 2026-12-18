@@ -30,6 +30,11 @@ const (
 	ctxKeySessionID
 )
 
+// noAuthClientKeyID is the synthetic client_keys bucket used when requests are
+// served under no-auth mode. Real clientKeyID values are always "k" + 8 hex
+// chars, so this cannot collide with a real API key.
+const noAuthClientKeyID = "no-auth"
+
 // clientKeyID returns the authenticated client key ID stored by
 // authMiddleware, or "".
 func clientKeyIDFrom(ctx context.Context) string {
@@ -99,11 +104,12 @@ func authMiddleware(cfg *Config, keys *ClientKeyPool) func(http.Handler) http.Ha
 			}
 			// When no-auth is enabled (via no_auth or --no-auth), skip local
 			// client Bearer validation. Even when a client sends a Bearer key,
-			// lookup is skipped so LastUsedAt and per-client-key usage are not
-			// updated (global and per-account usage still record normally).
+			// lookup is skipped so individual key LastUsedAt/usage are not
+			// updated; calls are attributed to client_keys["no-auth"] instead.
 			// /admin/* remains protected by adminAuth.
 			if cfg.AuthDisabled() {
-				next.ServeHTTP(w, r)
+				ctx := context.WithValue(r.Context(), ctxKeyClientKeyID, noAuthClientKeyID)
+				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
 			auth := r.Header.Get("Authorization")
@@ -317,7 +323,7 @@ func runServer(cc *CCClient, cfg *Config, usage *UsageTracker, ring *logRing) er
 	log.Printf("cmdcode2api listening on http://%s", addr)
 	if cfg.AuthDisabled() {
 		log.Printf("client keys: %d configured, %d enabled (bypassed by no-auth)", keys.Len(), keys.EnabledCount())
-		log.Printf("[WARN] local client API key authentication is DISABLED (no_auth / --no-auth); /v1/* endpoints accept unauthenticated requests and skip per-key usage tracking (/admin/* still requires admin_password)")
+		log.Printf("[WARN] local client API key authentication is DISABLED (no_auth / --no-auth); /v1/* endpoints accept unauthenticated requests and record usage under client_keys[%q] (/admin/* still requires admin_password)", noAuthClientKeyID)
 		log.Printf("[WARN] wildcard CORS headers are disabled while no-auth is active")
 		if !isNoAuthDefaultHost(cfg.Host) {
 			log.Printf("[WARN] no-auth is bound to non-local host %q because --allow-remote-no-auth was set", cfg.Host)

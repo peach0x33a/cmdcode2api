@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// Official command-code@1.96.2 plan rank order (Ds).
+// Official command-code@1.100.0 plan rank order (us; formerly Ds in 1.96.2).
 var planRankOrder = []string{
 	"individual-go",
 	"individual-go-v1",
@@ -39,7 +39,7 @@ var planRankKeysDesc = func() []string {
 	return keys
 }()
 
-// Official command-code@1.96.2 category rules (Ls).
+// Official command-code@1.100.0 category rules (ds; formerly Ls in 1.96.2).
 var planAllowedCategories = map[string]map[string]bool{
 	"individual-go":       {"opensource": true},
 	"individual-go-v1":    {"opensource": true},
@@ -77,7 +77,7 @@ func canonicalPlanKey(planID string) (string, bool) {
 	return "", false
 }
 
-// ModelAllowedForQuota implements official command-code@1.96.2 evaluateModelAccess
+// ModelAllowedForQuota implements official command-code@1.100.0 evaluateModelAccess
 // against an account's cached QuotaSnapshot.
 func ModelAllowedForQuota(m ModelInfo, snap *QuotaSnapshot) bool {
 	// 1) Extra purchased or free credits unlock all catalog models.

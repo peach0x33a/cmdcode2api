@@ -162,6 +162,7 @@ exclude_models:
 - `no_auth`：设为 `true` 后，禁用 API 路由（`/v1/*`）的本地客户端 Bearer API Key 鉴权，默认 `false`。**不影响** `/webui` 与 `/admin/*`（仍需 `admin_password`）。启用后默认仅允许绑定 `localhost` 和 `127.0.0.1`，绑定其他地址必须同时传入 `--allow-remote-no-auth`（注意 Docker 镜像默认 `CMD ["--host", "0.0.0.0"]`）；同时会关闭通配 CORS 响应头（`Access-Control-Allow-Origin: *`），并且即便客户端携带了 Bearer Key 也会跳过校验（不再更新 `LastUsedAt` 和按客户端密钥统计的用量，全局与按账号用量仍正常记录）。
 - `commandcode.accounts`：Command Code 账号列表，请求在其间轮换（见下）。旧的 `commandcode.api_key` 单 Key 写法仍然识别，加载时自动迁移为单账号列表。
 - `commandcode.base_url`：Command Code API 地址。
+- `commandcode.moat_credits`：全局 MOAT 积分策略（`passthrough`、`on` 或 `off`），默认 `passthrough`（透传客户端请求头 `X-Cmd-Moat-Credits`；`on` 强制发送 `1`，`off` 不发送）。单账号可通过 `commandcode.accounts[].moat_credits`（`inherit`、`on`、`off`）或在 WebUI 的 MOAT 账号编辑弹窗中单独覆盖。
 - `host`：HTTP 监听地址，默认 `localhost`；对外监听设置为 `0.0.0.0`。
 - `port`：HTTP 监听端口，默认 `11434`。
 - `exclude_models`：从 `/v1/models` 隐藏、并在 `/v1/chat/completions` 中拒绝调用的模型 ID 前缀。在 WebUI「模型」页以复选框方式维护。

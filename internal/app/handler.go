@@ -52,6 +52,9 @@ func handleChatCompletions(cc *CCClient, cfg *Config, usage *UsageTracker) http.
 		if zdr := strings.TrimSpace(r.Header.Get("X-Cmd-Zdr")); zdr != "" {
 			ctx = withCmdZdr(ctx, zdr)
 		}
+		if moat := strings.TrimSpace(r.Header.Get("X-Cmd-Moat-Credits")); moat != "" {
+			ctx = withCmdMoatCredits(ctx, moat)
+		}
 		if sid := strings.TrimSpace(r.Header.Get("X-Session-Id")); sid != "" {
 			ctx = withSessionID(ctx, sid)
 		}

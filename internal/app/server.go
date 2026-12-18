@@ -26,6 +26,7 @@ type ctxKey int
 const (
 	ctxKeyClientKeyID ctxKey = iota
 	ctxKeyCmdZdr
+	ctxKeyCmdMoatCredits
 	ctxKeySessionID
 )
 
@@ -47,6 +48,20 @@ func cmdZdrFrom(ctx context.Context) string {
 		return ""
 	}
 	val, _ := ctx.Value(ctxKeyCmdZdr).(string)
+	return val
+}
+
+// withCmdMoatCredits returns a context with the X-Cmd-Moat-Credits header value attached.
+func withCmdMoatCredits(ctx context.Context, val string) context.Context {
+	return context.WithValue(ctx, ctxKeyCmdMoatCredits, val)
+}
+
+// cmdMoatCreditsFrom returns the X-Cmd-Moat-Credits header value stored in ctx, or "".
+func cmdMoatCreditsFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	val, _ := ctx.Value(ctxKeyCmdMoatCredits).(string)
 	return val
 }
 
@@ -200,7 +215,7 @@ func corsMiddlewareWithOptions(noAuth bool) func(http.Handler) http.Handler {
 			}
 			w.Header().Set("Access-Control-Allow-Origin", "*")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Cmd-Zdr, X-Session-Id")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Cmd-Zdr, X-Cmd-Moat-Credits, X-Session-Id")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
 				return

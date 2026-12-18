@@ -1096,3 +1096,71 @@ func TestQuotaPurchasedAndFreeCreditsPreventFalsePause(t *testing.T) {
 		t.Fatal("total remaining 4 (1+2+1) should pause at threshold 5")
 	}
 }
+
+func TestFetchQuotaSnapshotParsesMoat(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/whoami":
+			fmt.Fprint(w, `{"org":{"id":"org_1"},"moat":{"interval":"month","savingsTotalUsd":1.25,"discounts":[]}}`)
+		case "/v1/billing/credits":
+			fmt.Fprint(w, `{"credits":{"monthlyCredits":20,"planId":"individual-pro-v1","moat":{"interval":"year","currentPeriodEnd":1798761600000,"cancelAtPeriodEnd":true,"savingsTotalUsd":12.5,"discounts":[{"modelId":"deepseek/deepseek-v4-flash","percentOff":25},{"modelId":"","percentOff":10},{"modelId":"bad-zero","percentOff":0},{"modelId":"bad-hundred","percentOff":100},{"modelId":"bad-float","percentOff":12.5}]}}}`)
+		case "/v1/billing/subscriptions":
+			fmt.Fprint(w, `{"data":{"planId":"individual-pro-v1","status":"active"}}`)
+		case "/v1/usage/summary":
+			fmt.Fprint(w, `{"data":{"totalCount":1,"totalCredits":2}}`)
+		}
+	}))
+	defer srv.Close()
+
+	snap, err := fetchQuotaSnapshot(context.Background(), srv.Client(), srv.URL, "cc-key")
+	if err != nil {
+		t.Fatalf("fetchQuotaSnapshot error: %v", err)
+	}
+	if !snap.HasMoat() || snap.Moat == nil {
+		t.Fatalf("expected MOAT metadata, got snap=%+v", snap)
+	}
+	// credits.moat takes precedence over whoami.moat.
+	if snap.Moat.Interval != "year" || !snap.Moat.CancelAtPeriodEnd || snap.Moat.SavingsTotalUsd != 12.5 {
+		t.Fatalf("unexpected Moat: %+v", snap.Moat)
+	}
+	if snap.Moat.CurrentPeriodEnd == nil || snap.Moat.CurrentPeriodEnd.UnixMilli() != 1798761600000 {
+		t.Fatalf("CurrentPeriodEnd = %v, want 1798761600000", snap.Moat.CurrentPeriodEnd)
+	}
+	if len(snap.Moat.Discounts) != 1 || snap.Moat.Discounts[0].ModelID != "deepseek/deepseek-v4-flash" || snap.Moat.Discounts[0].PercentOff != 25 {
+		t.Fatalf("Discounts = %+v, want only valid integer 1..99 entry", snap.Moat.Discounts)
+	}
+}
+
+func TestFetchQuotaSnapshotMoatFromWhoamiFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/whoami":
+			fmt.Fprint(w, `{"moat":{"interval":"month","savings_total_usd":3.5,"discounts":[{"model_id":"mimo-v2","percent_off":15}]}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	snap, err := fetchQuotaSnapshot(context.Background(), srv.Client(), srv.URL, "cc-key")
+	if err != nil {
+		t.Fatalf("fetchQuotaSnapshot error: %v", err)
+	}
+	if !snap.HasMoat() || snap.Moat == nil || snap.Moat.Interval != "month" || snap.Moat.SavingsTotalUsd != 3.5 {
+		t.Fatalf("expected whoami moat fallback, got %+v", snap.Moat)
+	}
+	if len(snap.Moat.Discounts) != 1 || snap.Moat.Discounts[0].ModelID != "mimo-v2" || snap.Moat.Discounts[0].PercentOff != 15 {
+		t.Fatalf("Discounts = %+v, want mimo-v2 15%%", snap.Moat.Discounts)
+	}
+}
+
+func TestQuotaSnapshotHasMoatFromPlanID(t *testing.T) {
+	snap := &QuotaSnapshot{Plan: &QuotaPlan{PlanID: "individual-moat"}}
+	if !snap.HasMoat() {
+		t.Fatal("expected HasMoat() true when PlanID contains moat")
+	}
+	nonMoat := &QuotaSnapshot{Plan: &QuotaPlan{PlanID: "individual-pro"}}
+	if nonMoat.HasMoat() {
+		t.Fatal("expected HasMoat() false for non-MOAT plan without moat metadata")
+	}
+}

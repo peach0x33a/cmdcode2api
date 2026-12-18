@@ -1392,6 +1392,15 @@
                 <div class="field-hint" data-i18n="set.zdrHint">Controls X-Cmd-Zdr for accounts set to Follow global: Off omits it, On sends 1, and Passthrough forwards the client's X-Cmd-Zdr header.</div>
               </div>
               <div class="field">
+                <span class="cap" style="display:block;color:var(--text-dim);font-size:12.5px;margin-bottom:6px" data-i18n="set.moatCredits">Use MOAT credits</span>
+                <div class="seg compact" id="set-moat-credits-seg" role="group">
+                  <button type="button" data-val="off" data-i18n="set.moatCreditsOff">Off</button>
+                  <button type="button" data-val="on" data-i18n="set.moatCreditsOn">On</button>
+                  <button type="button" data-val="passthrough" data-i18n="set.moatCreditsPassthrough">Passthrough</button>
+                </div>
+                <div class="field-hint" data-i18n="set.moatCreditsHint">Controls X-Cmd-Moat-Credits for accounts set to Follow global: Off omits it, On sends 1, and Passthrough (default) forwards the client's header as-is.</div>
+              </div>
+              <div class="field">
                 <span class="cap" style="display:block;color:var(--text-dim);font-size:12.5px;margin-bottom:6px" data-i18n="set.sessionIdentity">Disable session identity</span>
                 <div class="seg compact" id="set-session-identity-seg" role="group">
                   <button type="button" data-val="false" data-i18n="set.sessionIdentityOff">Off</button>
@@ -1562,6 +1571,15 @@
             <button type="button" data-val="off" data-i18n="acc.zdrOff">Off</button>
           </div>
           <div class="field-hint" data-i18n="acc.zdrHint">Choose whether this account follows the global ZDR setting or forces ZDR on/off.</div>
+        </div>
+        <div class="field" id="acct-edit-moat-field" hidden>
+          <span class="cap" style="display:block;color:var(--text-dim);font-size:12.5px;margin-bottom:6px" data-i18n="acc.moatCreditsLabel">Use MOAT credits</span>
+          <div class="seg compact" id="acct-edit-moat-seg" role="group">
+            <button type="button" data-val="inherit" data-i18n="acc.moatCreditsInherit">Follow global</button>
+            <button type="button" data-val="on" data-i18n="acc.moatCreditsOn">On</button>
+            <button type="button" data-val="off" data-i18n="acc.moatCreditsOff">Off</button>
+          </div>
+          <div class="field-hint" data-i18n="acc.moatCreditsHint">Choose whether this MOAT account follows the global setting or forces spending MOAT credits on/off.</div>
         </div>
         <div class="form-err" id="acct-edit-err" role="alert"></div>
       </div>
@@ -1844,6 +1862,20 @@ const I18N = {
     "acc.zdrHint": "Choose whether this account follows the global ZDR setting or forces ZDR on/off.",
     "acc.zdrBadgeOn": "ZDR: On",
     "acc.zdrBadgeOff": "ZDR: Off",
+    "acc.moatCreditsLabel": "Use MOAT credits",
+    "acc.moatCreditsInherit": "Follow global",
+    "acc.moatCreditsOn": "On",
+    "acc.moatCreditsOff": "Off",
+    "acc.moatCreditsHint": "Choose whether this MOAT account follows the global setting or forces spending MOAT credits on/off.",
+    "acc.moatCreditsBadgeOn": "MOAT credits: On",
+    "acc.moatCreditsBadgeOff": "MOAT credits: Off",
+    "quota.moatBadge": "MOAT",
+    "quota.moatMonth": "Monthly",
+    "quota.moatYear": "Yearly",
+    "quota.moatEnds": "ends {v}",
+    "quota.moatRenews": "renews {v}",
+    "quota.moatSaved": "saved {v}",
+    "quota.moatDiscounts": "{n} discounts",
     "acc.pauseInvalid": "Pause threshold cannot be negative.",
     "acc.usageTitle": "Usage & activity",
     "acc.ioTokens": "Input / output tokens",
@@ -1914,6 +1946,11 @@ const I18N = {
     "set.zdrOff": "Off",
     "set.zdrPassthrough": "Passthrough",
     "set.zdrHint": "Controls X-Cmd-Zdr for accounts set to Follow global: Off omits it, On sends 1, and Passthrough forwards the client's X-Cmd-Zdr header.",
+    "set.moatCredits": "Use MOAT credits",
+    "set.moatCreditsOn": "On",
+    "set.moatCreditsOff": "Off",
+    "set.moatCreditsPassthrough": "Passthrough",
+    "set.moatCreditsHint": "Controls X-Cmd-Moat-Credits for accounts set to Follow global: Off omits it, On sends 1, and Passthrough (default) forwards the client's header as-is.",
     "set.sessionIdentity": "Disable session identity",
     "set.sessionIdentityOff": "Off",
     "set.sessionIdentityOn": "On",
@@ -2170,6 +2207,20 @@ const I18N = {
     "acc.zdrHint": "选择该账号跟随全局 ZDR 设置，或单独强制开启/关闭。",
     "acc.zdrBadgeOn": "ZDR: 开",
     "acc.zdrBadgeOff": "ZDR: 关",
+    "acc.moatCreditsLabel": "使用MOAT积分",
+    "acc.moatCreditsInherit": "跟随全局",
+    "acc.moatCreditsOn": "开",
+    "acc.moatCreditsOff": "关",
+    "acc.moatCreditsHint": "选择该 MOAT 账号跟随全局设置，或单独强制开启/关闭使用 MOAT 积分。",
+    "acc.moatCreditsBadgeOn": "MOAT 积分: 开",
+    "acc.moatCreditsBadgeOff": "MOAT 积分: 关",
+    "quota.moatBadge": "MOAT",
+    "quota.moatMonth": "月付",
+    "quota.moatYear": "年付",
+    "quota.moatEnds": "{v} 到期",
+    "quota.moatRenews": "{v} 续费",
+    "quota.moatSaved": "已省 {v}",
+    "quota.moatDiscounts": "{n} 项折扣",
     "acc.pauseInvalid": "暂停阈值不能为负数。",
     "acc.usageTitle": "使用统计",
     "acc.ioTokens": "输入 / 输出 Tokens",
@@ -2240,6 +2291,11 @@ const I18N = {
     "set.zdrOff": "关",
     "set.zdrPassthrough": "透传",
     "set.zdrHint": "控制「跟随全局」账号的 X-Cmd-Zdr 行为：关不发送、开强制发送 1、透传则按客户端请求头 X-Cmd-Zdr 原样转发。",
+    "set.moatCredits": "使用MOAT积分",
+    "set.moatCreditsOn": "开",
+    "set.moatCreditsOff": "关",
+    "set.moatCreditsPassthrough": "透传",
+    "set.moatCreditsHint": "控制「跟随全局」账号的 X-Cmd-Moat-Credits 行为：关不发送、开强制发送 1、透传（默认）则按客户端请求头原样转发。",
     "set.sessionIdentity": "关闭会话身份标识符",
     "set.sessionIdentityOff": "关闭",
     "set.sessionIdentityOn": "开启",
@@ -2391,9 +2447,11 @@ const state = {
   settingsWebUI: true,
   settingsNewModelsDefault: "expose",
   settingsZDR: "off",
+  settingsMoatCredits: "passthrough",
   settingsDisableSessionIdentity: false,
   editingAccount: null,
   editingAccountZDR: "inherit",
+  editingAccountMoatCredits: "inherit",
   restartFields: [],
   portalContext: null,
   pendingPollAccounts: null,
@@ -3027,6 +3085,8 @@ function renderAccountsWorkbench() {
   const masterHTML = filtered.map(a => {
     const sel = a.id === selected.id;
     const planName = a.quota && a.quota.plan && a.quota.plan.name;
+    const isMoat = accountHasMoat(a);
+    const tierText = [planName, isMoat ? t("quota.moatBadge") : ""].filter(Boolean).join(" · ");
     const bal = a.quota && a.quota.monthly_credits != null ? fmtUSD(a.quota.monthly_credits) : "—";
     const bars = a.quota
       ? (miniQuotaBar("5h", a.quota.five_hour) + miniQuotaBar(t("quota.weekly"), a.quota.weekly))
@@ -3037,7 +3097,7 @@ function renderAccountsWorkbench() {
         ${statusBadge(a, false)}
       </div>
       <div class="acc-row-mid">
-        <span class="acc-row-key">${esc(a.key_masked)}${planName ? " · " + esc(planName) : ""}</span>
+        <span class="acc-row-key">${esc(a.key_masked)}${tierText ? " · " + esc(tierText) : ""}</span>
         <span class="acc-row-bal">${esc(bal)}</span>
       </div>
       ${bars ? `<div class="acc-row-bars">${bars}</div>` : `<div class="faint" style="font-size:11px">${esc(t("quota.notSynced"))}</div>`}
@@ -3055,9 +3115,17 @@ function renderAccountsWorkbench() {
   if (newDetail) newDetail.scrollTop = prevDetailScroll;
 }
 
+function accountHasMoat(a) {
+  const q = a && a.quota;
+  if (!q) return false;
+  if (q.moat) return true;
+  return Boolean(q.plan && typeof q.plan.plan_id === "string" && /moat/i.test(q.plan.plan_id));
+}
+
 function renderAccountDetail(a) {
   const q = a.quota;
   const planName = q && q.plan && q.plan.name;
+  const isMoat = accountHasMoat(a);
   const testRes = state.testResults.get(a.id);
   const testing = state.pendingTestIds.has(a.id);
   const refreshingQuota = state.pendingQuotaIds.has(a.id);
@@ -3089,6 +3157,18 @@ function renderAccountDetail(a) {
     }
     if (q.plan && q.plan.current_period_end) meta.push(`<span>${esc(t("quota.billingPeriod", { v: fmtDate(q.plan.current_period_end) }))}</span>`);
     if (q.plan && q.plan.cancel_at_period_end) meta.push(`<span class="badge warn">${esc(t("quota.cancelAtPeriodEnd"))}</span>`);
+    if (q.moat) {
+      const mParts = [t("quota.moatBadge")];
+      if (q.moat.interval === "month") mParts.push(t("quota.moatMonth"));
+      else if (q.moat.interval === "year") mParts.push(t("quota.moatYear"));
+      if (q.moat.current_period_end) {
+        const key = q.moat.cancel_at_period_end ? "quota.moatEnds" : "quota.moatRenews";
+        mParts.push(t(key, { v: fmtDate(q.moat.current_period_end) }));
+      }
+      if (q.moat.savings_total_usd >= 0.005) mParts.push(t("quota.moatSaved", { v: fmtUSD(q.moat.savings_total_usd) }));
+      if (q.moat.discounts && q.moat.discounts.length) mParts.push(t("quota.moatDiscounts", { n: q.moat.discounts.length }));
+      meta.push(`<span class="badge ok">${esc(mParts.join(" · "))}</span>`);
+    }
     if (q.below_threshold) meta.push(`<span class="badge warn">${esc(t("quota.lowBalanceBadge"))}</span>`);
     if (q.exceeded) meta.push(`<span class="badge err">${esc(t("quota.exceededBadge", { w: localizeExceeded(q.exceeded) }))}</span>`);
     if (q.last_checked) meta.push(`<span class="faint">${esc(t("quota.lastChecked", { when: relTime(q.last_checked) }))}</span>`);
@@ -3197,7 +3277,9 @@ function renderAccountDetail(a) {
           <h3>${esc(a.name)}</h3>
           ${statusBadge(a, true)}
           ${planName ? `<span class="badge neutral">${esc(planName)}</span>` : ""}
+          ${isMoat ? `<span class="badge ok">${esc(t("quota.moatBadge"))}</span>` : ""}
           ${a.zdr === "on" ? `<span class="badge ok">${esc(t("acc.zdrBadgeOn"))}</span>` : a.zdr === "off" ? `<span class="badge neutral">${esc(t("acc.zdrBadgeOff"))}</span>` : ""}
+          ${a.moat_credits === "on" ? `<span class="badge ok">${esc(t("acc.moatCreditsBadgeOn"))}</span>` : a.moat_credits === "off" ? `<span class="badge neutral">${esc(t("acc.moatCreditsBadgeOff"))}</span>` : ""}
           ${a.auth_failures > 0 ? `<span class="badge err">${esc(t("acc.authFailures", { n: a.auth_failures }))}</span>` : ""}
         </div>
         <div class="acc-detail-sub">
@@ -3342,6 +3424,15 @@ function setAccountEditZDRSeg(mode) {
   }
 }
 
+function setAccountEditMoatSeg(mode) {
+  state.editingAccountMoatCredits = mode === "on" || mode === "off" ? mode : "inherit";
+  for (const b of document.querySelectorAll("#acct-edit-moat-seg button")) {
+    const active = b.dataset.val === state.editingAccountMoatCredits;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-pressed", active ? "true" : "false");
+  }
+}
+
 function openAccountEdit(id, focusFloor = false) {
   const a = findAccount(id);
   if (!a) return;
@@ -3350,6 +3441,9 @@ function openAccountEdit(id, focusFloor = false) {
   $("#acct-edit-key").value = "";
   $("#acct-edit-pause").value = a.pause_below_credits > 0 ? String(a.pause_below_credits) : "0";
   setAccountEditZDRSeg(a.zdr || "inherit");
+  const showMoat = accountHasMoat(a) || a.moat_credits === "on" || a.moat_credits === "off";
+  $("#acct-edit-moat-field").hidden = !showMoat;
+  setAccountEditMoatSeg(a.moat_credits || "inherit");
   $("#acct-edit-err").textContent = "";
   $("#acct-modal").hidden = false;
   focusDialog($("#acct-modal"), focusFloor ? "#acct-edit-pause" : null);
@@ -3371,6 +3465,7 @@ async function saveAccountEdit() {
     name: $("#acct-edit-name").value.trim(),
     pause_below_credits: pauseVal,
     zdr: state.editingAccountZDR,
+    moat_credits: state.editingAccountMoatCredits,
   };
   const newKey = $("#acct-edit-key").value.trim();
   if (newKey) body.api_key = newKey;
@@ -4020,6 +4115,21 @@ function setZDRSeg(mode) {
   }
 }
 
+function normalizeGlobalMoatCredits(v) {
+  if (v === "on") return "on";
+  if (v === "off") return "off";
+  return "passthrough";
+}
+
+function setMoatCreditsSeg(mode) {
+  state.settingsMoatCredits = normalizeGlobalMoatCredits(mode);
+  for (const b of document.querySelectorAll("#set-moat-credits-seg button")) {
+    const active = b.dataset.val === state.settingsMoatCredits;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-pressed", active ? "true" : "false");
+  }
+}
+
 function setSessionIdentitySeg(disabled) {
   state.settingsDisableSessionIdentity = Boolean(disabled);
   for (const b of document.querySelectorAll("#set-session-identity-seg button")) {
@@ -4037,6 +4147,7 @@ function getCurrentSettingsDraft() {
     webui: state.settingsWebUI,
     new_models_default: state.settingsNewModelsDefault,
     zdr: state.settingsZDR,
+    moat_credits: state.settingsMoatCredits,
     disable_session_identity: state.settingsDisableSessionIdentity,
   };
 }
@@ -4052,6 +4163,7 @@ function getSettingsDirtyCount() {
   if (cur.webui !== snap.webui) n++;
   if (cur.new_models_default !== snap.new_models_default) n++;
   if (cur.zdr !== snap.zdr) n++;
+  if (cur.moat_credits !== snap.moat_credits) n++;
   if (cur.disable_session_identity !== snap.disable_session_identity) n++;
   return n;
 }
@@ -4116,6 +4228,7 @@ function applySettingsSnapshot(snap) {
   setWebUISeg(snap.webui);
   setNewModelsSeg(snap.new_models_default);
   setZDRSeg(snap.zdr);
+  setMoatCreditsSeg(snap.moat_credits);
   setSessionIdentitySeg(snap.disable_session_identity);
 }
 
@@ -4138,6 +4251,7 @@ async function loadSettings() {
       webui: Boolean(s.webui),
       new_models_default: s.new_models_default === "hide" ? "hide" : "expose",
       zdr: normalizeGlobalZDR(s.zdr),
+      moat_credits: normalizeGlobalMoatCredits(s.moat_credits),
       disable_session_identity: Boolean(s.disable_session_identity),
     };
     state.settingsSnapshot = snap;
@@ -4373,10 +4487,14 @@ document.addEventListener("click", async e => {
   if (newModelsBtn) { setNewModelsSeg(newModelsBtn.dataset.val); updateSettingsDirtyUI(); return; }
   const zdrBtn = e.target.closest("#set-zdr-seg button");
   if (zdrBtn) { setZDRSeg(zdrBtn.dataset.val); updateSettingsDirtyUI(); return; }
+  const moatBtn = e.target.closest("#set-moat-credits-seg button");
+  if (moatBtn) { setMoatCreditsSeg(moatBtn.dataset.val); updateSettingsDirtyUI(); return; }
   const sessionIdentityBtn = e.target.closest("#set-session-identity-seg button");
   if (sessionIdentityBtn) { setSessionIdentitySeg(sessionIdentityBtn.dataset.val === "true"); updateSettingsDirtyUI(); return; }
   const acctZdrBtn = e.target.closest("#acct-edit-zdr-seg button");
   if (acctZdrBtn) { setAccountEditZDRSeg(acctZdrBtn.dataset.val); return; }
+  const acctMoatBtn = e.target.closest("#acct-edit-moat-seg button");
+  if (acctMoatBtn) { setAccountEditMoatSeg(acctMoatBtn.dataset.val); return; }
 
   // Tabs
   const tabBtn = e.target.closest("nav.tabs button");

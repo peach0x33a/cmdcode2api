@@ -644,3 +644,60 @@ func TestAdminAccountsIncludesAvailableModels(t *testing.T) {
 		t.Fatalf("patch available_models = %v, want len 1", patchPayload["available_models"])
 	}
 }
+
+func TestAdminMoatCreditsSettingsAndAccountPatch(t *testing.T) {
+	srv, pool, _, cfg, _, _ := newAdminTestEnv(t)
+	acct, err := pool.Add("moat-acct", "cc-moat-key", true)
+	if err != nil {
+		t.Fatalf("pool.Add: %v", err)
+	}
+
+	// Default global mode is passthrough.
+	resp, got := adminRequest(t, srv, "GET", "/admin/api/settings", "admin-pass-123", nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("GET settings status = %d", resp.StatusCode)
+	}
+	if got["moat_credits"] != MoatCreditsPassthrough {
+		t.Fatalf("default moat_credits = %v, want %q", got["moat_credits"], MoatCreditsPassthrough)
+	}
+
+	// Invalid global value returns 400.
+	resp, _ = adminRequest(t, srv, "PUT", "/admin/api/settings", "admin-pass-123", map[string]any{"moat_credits": "invalid"})
+	if resp.StatusCode != 400 {
+		t.Fatalf("invalid global moat_credits status = %d, want 400", resp.StatusCode)
+	}
+
+	// Valid global values persist and update cfg.
+	for _, mode := range []string{MoatCreditsOn, MoatCreditsOff, MoatCreditsPassthrough} {
+		resp, body := adminRequest(t, srv, "PUT", "/admin/api/settings", "admin-pass-123", map[string]any{"moat_credits": mode})
+		if resp.StatusCode != 200 {
+			t.Fatalf("PUT moat_credits=%s status=%d", mode, resp.StatusCode)
+		}
+		if body["settings"].(map[string]any)["moat_credits"] != mode {
+			t.Fatalf("settings.moat_credits = %v, want %q", body["settings"].(map[string]any)["moat_credits"], mode)
+		}
+		if cfg.MoatCreditsMode() != mode {
+			t.Fatalf("cfg.MoatCreditsMode() = %q, want %q", cfg.MoatCreditsMode(), mode)
+		}
+	}
+
+	// Per-account override validation and persistence.
+	resp, _ = adminRequest(t, srv, "PATCH", "/admin/api/accounts/"+acct.ID, "admin-pass-123", map[string]any{"moat_credits": "passthrough"})
+	if resp.StatusCode != 400 {
+		t.Fatalf("invalid account moat_credits status = %d, want 400", resp.StatusCode)
+	}
+	resp, acctBody := adminRequest(t, srv, "PATCH", "/admin/api/accounts/"+acct.ID, "admin-pass-123", map[string]any{"moat_credits": MoatCreditsOn})
+	if resp.StatusCode != 200 {
+		t.Fatalf("PATCH account moat_credits status = %d", resp.StatusCode)
+	}
+	if acctBody["moat_credits"] != MoatCreditsOn {
+		t.Fatalf("account moat_credits = %v, want %q", acctBody["moat_credits"], MoatCreditsOn)
+	}
+	loaded, err := loadConfig(configFile)
+	if err != nil {
+		t.Fatalf("loadConfig: %v", err)
+	}
+	if len(loaded.CommandCode.Accounts) != 1 || loaded.CommandCode.Accounts[0].MoatCredits != MoatCreditsOn {
+		t.Fatalf("persisted accounts = %+v, want moat_credits=on", loaded.CommandCode.Accounts)
+	}
+}

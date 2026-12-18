@@ -597,3 +597,26 @@ func TestChatCompletionsIgnoresXCmdZdrHeaderWhenGlobalOff(t *testing.T) {
 		t.Fatalf("upstream should not have X-Cmd-Zdr header when global ZDR is off, got %v", got["X-Cmd-Zdr"])
 	}
 }
+
+func TestHandleChatCompletionsPassthroughMoatCreditsHeader(t *testing.T) {
+	var got http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"type":"message","role":"assistant","content":[{"type":"text","text":"ok"}]}`))
+	}))
+	defer upstream.Close()
+
+	handler := handleChatCompletions(NewCCClient("test-key", upstream.URL), &Config{}, &UsageTracker{})
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"deepseek/deepseek-v4-flash","messages":[{"role":"user","content":"hello"}]}`))
+	req.Header.Set("X-Cmd-Moat-Credits", "true")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if got == nil {
+		t.Fatal("upstream was not called")
+	}
+	if got.Get("X-Cmd-Moat-Credits") != "1" {
+		t.Fatalf("upstream X-Cmd-Moat-Credits = %q, want 1", got.Get("X-Cmd-Moat-Credits"))
+	}
+}

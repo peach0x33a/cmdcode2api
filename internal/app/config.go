@@ -20,6 +20,9 @@ type AccountConfig struct {
 	// ZDR overrides the global ZDR setting for this account ("inherit", "on", "off").
 	// Empty means "inherit".
 	ZDR string `yaml:"zdr,omitempty"`
+	// MoatCredits overrides the global MOAT credits setting for this account
+	// ("inherit", "on", "off"). Empty means "inherit".
+	MoatCredits string `yaml:"moat_credits,omitempty"`
 }
 
 func (a AccountConfig) IsEnabled() bool {
@@ -49,6 +52,39 @@ const (
 	ZDROff         = "off"
 	ZDRPassthrough = "passthrough"
 )
+
+const (
+	MoatCreditsInherit     = "inherit"
+	MoatCreditsOn          = "on"
+	MoatCreditsOff         = "off"
+	MoatCreditsPassthrough = "passthrough"
+)
+
+func normalizeMoatCreditsMode(v string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", MoatCreditsInherit:
+		return MoatCreditsInherit, true
+	case MoatCreditsOn:
+		return MoatCreditsOn, true
+	case MoatCreditsOff:
+		return MoatCreditsOff, true
+	default:
+		return "", false
+	}
+}
+
+func normalizeGlobalMoatCreditsMode(v string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", MoatCreditsPassthrough:
+		return MoatCreditsPassthrough, true
+	case MoatCreditsOn, "true":
+		return MoatCreditsOn, true
+	case MoatCreditsOff, "false":
+		return MoatCreditsOff, true
+	default:
+		return "", false
+	}
+}
 
 func normalizeZDRMode(v string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(v)) {
@@ -96,8 +132,9 @@ type Config struct {
 		// Accounts on load and cleared on save once accounts exist.
 		APIKey   string          `yaml:"api_key,omitempty"`
 		BaseURL  string          `yaml:"base_url,omitempty"`
-		ZDR      string          `yaml:"zdr,omitempty"`
-		Accounts []AccountConfig `yaml:"accounts,omitempty"`
+		ZDR         string          `yaml:"zdr,omitempty"`
+		MoatCredits string          `yaml:"moat_credits,omitempty"`
+		Accounts    []AccountConfig `yaml:"accounts,omitempty"`
 	} `yaml:"commandcode"`
 
 	ExcludeModels    []string `yaml:"exclude_models"`
@@ -284,6 +321,31 @@ func (c *Config) SetZDRMode(mode string) {
 		c.CommandCode.ZDR = ""
 	} else {
 		c.CommandCode.ZDR = norm
+	}
+}
+
+// MoatCreditsMode returns the global MOAT credits policy ("passthrough", "on",
+// or "off"). Default is "passthrough".
+func (c *Config) MoatCreditsMode() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if mode, ok := normalizeGlobalMoatCreditsMode(c.CommandCode.MoatCredits); ok {
+		return mode
+	}
+	return MoatCreditsPassthrough
+}
+
+func (c *Config) SetMoatCreditsMode(mode string) {
+	norm, ok := normalizeGlobalMoatCreditsMode(mode)
+	if !ok {
+		norm = MoatCreditsPassthrough
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if norm == MoatCreditsPassthrough {
+		c.CommandCode.MoatCredits = ""
+	} else {
+		c.CommandCode.MoatCredits = norm
 	}
 }
 

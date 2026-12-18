@@ -29,10 +29,11 @@ type CCClient struct {
 	BaseURL string
 	Client  *http.Client
 
-	// baseURLMu guards BaseURL, zdr, and disableSessionID, which the admin API
-	// can update at runtime.
+	// baseURLMu guards BaseURL, zdr, moatCredits, and disableSessionID, which
+	// the admin API can update at runtime.
 	baseURLMu        sync.RWMutex
 	zdr              string
+	moatCredits      string
 	disableSessionID bool
 }
 
@@ -79,6 +80,25 @@ func (c *CCClient) SetZDRMode(mode string) {
 	c.zdr = norm
 }
 
+func (c *CCClient) MoatCreditsMode() string {
+	c.baseURLMu.RLock()
+	defer c.baseURLMu.RUnlock()
+	if mode, ok := normalizeGlobalMoatCreditsMode(c.moatCredits); ok {
+		return mode
+	}
+	return MoatCreditsPassthrough
+}
+
+func (c *CCClient) SetMoatCreditsMode(mode string) {
+	norm, ok := normalizeGlobalMoatCreditsMode(mode)
+	if !ok {
+		norm = MoatCreditsPassthrough
+	}
+	c.baseURLMu.Lock()
+	defer c.baseURLMu.Unlock()
+	c.moatCredits = norm
+}
+
 // SessionIDDisabled reports whether the upstream session identity is
 // suppressed for generation and web-tool requests.
 func (c *CCClient) SessionIDDisabled() bool {
@@ -120,6 +140,35 @@ func normalizeClientZDRValue(raw string) string {
 		return ""
 	}
 	return defaultCmdZdrValue
+}
+
+const defaultCmdMoatCreditsValue = "1"
+
+func (c *CCClient) effectiveMoatCredits(ctx context.Context, acct *Account) string {
+	if acct != nil {
+		switch acct.MoatCreditsMode() {
+		case MoatCreditsOn:
+			return defaultCmdMoatCreditsValue
+		case MoatCreditsOff:
+			return ""
+		}
+	}
+	switch c.MoatCreditsMode() {
+	case MoatCreditsOn:
+		return defaultCmdMoatCreditsValue
+	case MoatCreditsPassthrough:
+		return normalizeClientMoatCreditsValue(cmdMoatCreditsFrom(ctx))
+	default:
+		return ""
+	}
+}
+
+func normalizeClientMoatCreditsValue(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" || v == "0" || strings.EqualFold(v, "false") {
+		return ""
+	}
+	return defaultCmdMoatCreditsValue
 }
 
 func (c *CCClient) pool() *AccountPool {
@@ -344,7 +393,7 @@ func (c *CCClient) Send(ctx context.Context, req *ChatRequest) (*http.Response, 
 	var lastAcct *Account
 	for _, acct := range candidates {
 		lastAcct = acct
-		resp, err := c.doSend(ctx, body, acct.APIKey, c.effectiveZDR(ctx, acct), upstreamSessionID)
+		resp, err := c.doSend(ctx, body, acct.APIKey, c.effectiveZDR(ctx, acct), c.effectiveMoatCredits(ctx, acct), upstreamSessionID)
 		if err == nil {
 			acct.RecordSuccess()
 			return resp, acct, nil
@@ -472,7 +521,7 @@ func setCCGenerateHeaders(h http.Header, apiKey, sessionID string) {
 	}
 }
 
-func (c *CCClient) doSend(ctx context.Context, body []byte, apiKey, zdr, sessionID string) (*http.Response, error) {
+func (c *CCClient) doSend(ctx context.Context, body []byte, apiKey, zdr, moatCredits, sessionID string) (*http.Response, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.BaseURLValue()+"/v1/generate", bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
@@ -481,6 +530,9 @@ func (c *CCClient) doSend(ctx context.Context, body []byte, apiKey, zdr, session
 	setCCGenerateHeaders(httpReq.Header, apiKey, sessionID)
 	if zdr != "" {
 		httpReq.Header.Set("X-Cmd-Zdr", zdr)
+	}
+	if moatCredits != "" {
+		httpReq.Header.Set("X-Cmd-Moat-Credits", moatCredits)
 	}
 
 	resp, err := c.Client.Do(httpReq)
@@ -545,10 +597,11 @@ func decodeSSEEvent(payload string) (CCStreamEvent, error) {
 // ccCLIVersion is reported as x-command-code-version on every upstream request.
 // Keep it aligned with the command-code release the wire format below was
 // verified against.
-// Last verified against command-code 1.96.2 (/v1/generate, tool-call and
+// Last verified against command-code 1.100.0 (/v1/generate, tool-call and
 // reasoning events including MiMo V2.6 off effort, upgrade_required error
-// handling, /v1/whoami, /v1/billing/* and /v1/usage/summary).
-const ccCLIVersion = "1.96.2"
+// handling, x-cmd-moat-credits, /v1/whoami and /v1/billing/* MOAT metadata,
+// and /v1/usage/summary).
+const ccCLIVersion = "1.100.0"
 
 // ccCLIEnvironment mirrors the official CLI's x-cli-environment value.
 const ccCLIEnvironment = "production"

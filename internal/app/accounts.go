@@ -37,6 +37,7 @@ type Account struct {
 	paused           bool
 	lastRemaining    *float64
 	zdr              string
+	moatCredits      string
 }
 
 func newAccount(name, apiKey string, enabled bool, pauseBelow float64) *Account {
@@ -100,6 +101,33 @@ func (a *Account) SetZDRMode(mode string) {
 		a.zdr = ""
 	} else {
 		a.zdr = norm
+	}
+}
+
+// MoatCreditsMode returns the per-account MOAT credits override: "inherit",
+// "on", or "off".
+func (a *Account) MoatCreditsMode() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.moatCredits == "" {
+		return MoatCreditsInherit
+	}
+	return a.moatCredits
+}
+
+// SetMoatCreditsMode updates the per-account MOAT credits override ("inherit",
+// "on", or "off").
+func (a *Account) SetMoatCreditsMode(mode string) {
+	norm, ok := normalizeMoatCreditsMode(mode)
+	if !ok {
+		norm = MoatCreditsInherit
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if norm == MoatCreditsInherit {
+		a.moatCredits = ""
+	} else {
+		a.moatCredits = norm
 	}
 }
 
@@ -202,6 +230,7 @@ type AccountView struct {
 	Paused            bool       `json:"paused"`
 	PauseBelowCredits float64    `json:"pause_below_credits"`
 	ZDR               string     `json:"zdr"`
+	MoatCredits       string     `json:"moat_credits"`
 	Status            string     `json:"status"`
 	Errors            int64      `json:"errors"`
 	AuthFailures      int        `json:"auth_failures"`
@@ -224,11 +253,15 @@ func (a *Account) View() AccountView {
 		Paused:            a.paused,
 		PauseBelowCredits: a.pauseBelow,
 		ZDR:               ZDRInherit,
+		MoatCredits:       MoatCreditsInherit,
 		Errors:            a.Errors.Load(),
 		AuthFailures:      int(a.authFailures.Load()),
 	}
 	if a.zdr != "" {
 		view.ZDR = a.zdr
+	}
+	if a.moatCredits != "" {
+		view.MoatCredits = a.moatCredits
 	}
 	if a.lastError != "" {
 		view.LastError = a.lastError
@@ -274,6 +307,7 @@ func NewAccountPool(list []AccountConfig) *AccountPool {
 		}
 		acct := newAccount(ac.Name, ac.APIKey, ac.IsEnabled(), ac.PauseBelowCredits)
 		acct.SetZDRMode(ac.ZDR)
+		acct.SetMoatCreditsMode(ac.MoatCredits)
 		pool.accounts = append(pool.accounts, acct)
 	}
 	return pool
@@ -448,6 +482,17 @@ func (p *AccountPool) SetZDR(id, mode string) bool {
 	return true
 }
 
+// SetMoatCredits updates one account's MOAT credits override ("inherit", "on",
+// or "off").
+func (p *AccountPool) SetMoatCredits(id, mode string) bool {
+	a := p.Get(id)
+	if a == nil {
+		return false
+	}
+	a.SetMoatCreditsMode(mode)
+	return true
+}
+
 // PausedCount reports how many enabled accounts are parked below their
 // credit threshold.
 func (p *AccountPool) PausedCount() int {
@@ -573,12 +618,17 @@ func (p *AccountPool) Config() []AccountConfig {
 		if zdr == ZDRInherit {
 			zdr = ""
 		}
+		moatCredits := a.MoatCreditsMode()
+		if moatCredits == MoatCreditsInherit {
+			moatCredits = ""
+		}
 		list = append(list, AccountConfig{
 			Name:              a.Name,
 			APIKey:            a.APIKey,
 			Enabled:           &enabled,
 			PauseBelowCredits: a.PauseThreshold(),
 			ZDR:               zdr,
+			MoatCredits:       moatCredits,
 		})
 	}
 	return list

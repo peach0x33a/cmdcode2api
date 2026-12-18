@@ -374,3 +374,26 @@ func TestHandleWebToolsPoolFailoverAndErrorNormalization(t *testing.T) {
 		}
 	})
 }
+
+func TestWebSearchPassthroughMoatCreditsHeader(t *testing.T) {
+	var gotMoat string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMoat = r.Header.Get("X-Cmd-Moat-Credits")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	defer upstream.Close()
+
+	cc := NewCCClient("test-key", upstream.URL)
+	req := httptest.NewRequest(http.MethodPost, "/v1/web-search", strings.NewReader(`{"query":"moat"}`))
+	req.Header.Set("X-Cmd-Moat-Credits", "1")
+	rec := httptest.NewRecorder()
+	handleWebSearch(cc).ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	if gotMoat != "1" {
+		t.Fatalf("upstream X-Cmd-Moat-Credits = %q, want 1", gotMoat)
+	}
+}

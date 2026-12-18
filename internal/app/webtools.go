@@ -105,6 +105,9 @@ func handleWebTool(cc *CCClient, upstreamPath string, validate func([]byte) ([]b
 		if zdr := strings.TrimSpace(r.Header.Get("X-Cmd-Zdr")); zdr != "" {
 			ctx = withCmdZdr(ctx, zdr)
 		}
+		if moat := strings.TrimSpace(r.Header.Get("X-Cmd-Moat-Credits")); moat != "" {
+			ctx = withCmdMoatCredits(ctx, moat)
+		}
 		if sid := strings.TrimSpace(r.Header.Get("X-Session-Id")); sid != "" {
 			ctx = withSessionID(ctx, sid)
 		}
@@ -158,7 +161,7 @@ func (c *CCClient) sendWebTool(ctx context.Context, path string, body []byte) ([
 	}
 	var lastErr error
 	for _, acct := range pool.AcquireOrder("") {
-		respBody, err := c.doWebToolPost(ctx, path, body, acct.APIKey, c.effectiveZDR(ctx, acct), sessionID)
+		respBody, err := c.doWebToolPost(ctx, path, body, acct.APIKey, c.effectiveZDR(ctx, acct), c.effectiveMoatCredits(ctx, acct), sessionID)
 		if err == nil {
 			acct.RecordSuccess()
 			return respBody, nil
@@ -205,7 +208,7 @@ func (c *CCClient) sendWebTool(ctx context.Context, path string, body []byte) ([
 	}
 }
 
-func (c *CCClient) doWebToolPost(ctx context.Context, path string, body []byte, apiKey, zdr, sessionID string) ([]byte, error) {
+func (c *CCClient) doWebToolPost(ctx context.Context, path string, body []byte, apiKey, zdr, moatCredits, sessionID string) ([]byte, error) {
 	targetURL := strings.TrimRight(c.BaseURLValue(), "/") + path
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
@@ -215,6 +218,9 @@ func (c *CCClient) doWebToolPost(ctx context.Context, path string, body []byte, 
 	setCCGenerateHeaders(httpReq.Header, apiKey, sessionID)
 	if zdr != "" {
 		httpReq.Header.Set("X-Cmd-Zdr", zdr)
+	}
+	if moatCredits != "" {
+		httpReq.Header.Set("X-Cmd-Moat-Credits", moatCredits)
 	}
 
 	client := c.Client

@@ -293,6 +293,7 @@ func handleAdminAccountPatch(pool *AccountPool, cfg *Config, usage *UsageTracker
 			APIKey            *string  `json:"api_key"`
 			PauseBelowCredits *float64 `json:"pause_below_credits"`
 			ZDR               *string  `json:"zdr"`
+			MoatCredits       *string  `json:"moat_credits"`
 		}
 		if err := decodeJSONBody(w, r, &body); err != nil {
 			writeAdminError(w, r, 400, err.Error())
@@ -315,6 +316,17 @@ func handleAdminAccountPatch(pool *AccountPool, cfg *Config, usage *UsageTracker
 				return
 			}
 			if !pool.SetZDR(id, mode) {
+				writeAdminError(w, r, 404, "account not found")
+				return
+			}
+		}
+		if body.MoatCredits != nil {
+			mode, ok := normalizeMoatCreditsMode(*body.MoatCredits)
+			if !ok {
+				writeAdminError(w, r, 400, "moat_credits must be \"inherit\", \"on\", or \"off\"")
+				return
+			}
+			if !pool.SetMoatCredits(id, mode) {
 				writeAdminError(w, r, 404, "account not found")
 				return
 			}
@@ -757,6 +769,7 @@ func adminSettingsFrom(cfg *Config) adminSettings {
 		ExcludeModels:          cfg.Excludes(),
 		NewModelsDefault:       cfg.NewModelsPolicy(),
 		ZDR:                    cfg.ZDRMode(),
+		MoatCredits:            cfg.MoatCreditsMode(),
 		DisableSessionIdentity: cfg.SessionIdentityDisabled(),
 		Host:                   cfg.Host,
 		Port:                   cfg.Port,
@@ -770,6 +783,7 @@ type adminSettings struct {
 	ExcludeModels          []string `json:"exclude_models"`
 	NewModelsDefault       string   `json:"new_models_default"`
 	ZDR                    string   `json:"zdr"`
+	MoatCredits            string   `json:"moat_credits"`
 	DisableSessionIdentity bool     `json:"disable_session_identity"`
 	Host                   string   `json:"host"`
 	Port                   int      `json:"port"`
@@ -782,6 +796,7 @@ type adminSettingsUpdate struct {
 	ExcludeModels          *[]string `json:"exclude_models"`
 	NewModelsDefault       *string   `json:"new_models_default"`
 	ZDR                    *string   `json:"zdr"`
+	MoatCredits            *string   `json:"moat_credits"`
 	DisableSessionIdentity *bool     `json:"disable_session_identity"`
 	Host                   *string   `json:"host"`
 	Port                   *int      `json:"port"`
@@ -842,6 +857,15 @@ func handleAdminSettingsPut(cfg *Config, cc *CCClient, pool *AccountPool) http.H
 			}
 			cfg.SetZDRMode(mode)
 			cc.SetZDRMode(mode)
+		}
+		if body.MoatCredits != nil {
+			mode, ok := normalizeGlobalMoatCreditsMode(*body.MoatCredits)
+			if !ok {
+				writeAdminError(w, r, 400, "moat_credits must be \"off\", \"on\", or \"passthrough\"")
+				return
+			}
+			cfg.SetMoatCreditsMode(mode)
+			cc.SetMoatCreditsMode(mode)
 		}
 		if body.DisableSessionIdentity != nil {
 			cfg.SetSessionIdentityDisabled(*body.DisableSessionIdentity)

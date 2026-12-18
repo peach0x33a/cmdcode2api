@@ -1668,3 +1668,96 @@ func TestCCClientSendUpgradeRequiredSkipsFailoverAndFailureRecording(t *testing.
 		}
 	}
 }
+
+func TestEffectiveMoatCreditsModesAndOverride(t *testing.T) {
+	var seen []struct {
+		key  string
+		has  bool
+		moat string
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, has := r.Header["X-Cmd-Moat-Credits"]
+		seen = append(seen, struct {
+			key  string
+			has  bool
+			moat string
+		}{
+			key:  r.Header.Get("Authorization"),
+			has:  has,
+			moat: r.Header.Get("X-Cmd-Moat-Credits"),
+		})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"type":"message","role":"assistant","content":[{"type":"text","text":"ok"}]}`))
+	}))
+	defer srv.Close()
+
+	var cfg Config
+	if got := cfg.MoatCreditsMode(); got != MoatCreditsPassthrough {
+		t.Fatalf("default Config.MoatCreditsMode() = %q, want %q", got, MoatCreditsPassthrough)
+	}
+	cfg.SetMoatCreditsMode(MoatCreditsPassthrough)
+	if cfg.CommandCode.MoatCredits != "" {
+		t.Fatalf("passthrough default should clear YAML field, got %q", cfg.CommandCode.MoatCredits)
+	}
+
+	pool := NewAccountPool([]AccountConfig{{Name: "acct", APIKey: "cc-key"}})
+	acct := pool.List()[0]
+	client := NewCCClientWithPool(pool, srv.URL)
+	if got := client.MoatCreditsMode(); got != MoatCreditsPassthrough {
+		t.Fatalf("default CCClient.MoatCreditsMode() = %q, want %q", got, MoatCreditsPassthrough)
+	}
+
+	send := func(clientVal string) (bool, string) {
+		seen = nil
+		ctx := context.Background()
+		if clientVal != "" {
+			ctx = withCmdMoatCredits(ctx, clientVal)
+		}
+		resp, _, err := client.Send(ctx, chatRequestForTest())
+		if err != nil {
+			t.Fatalf("Send(%q) err = %v", clientVal, err)
+		}
+		resp.Body.Close()
+		if len(seen) != 1 {
+			t.Fatalf("seen len = %d, want 1", len(seen))
+		}
+		return seen[0].has, seen[0].moat
+	}
+
+	// Default passthrough forwards client header when truthy and omits otherwise.
+	if has, _ := send(""); has {
+		t.Fatal("passthrough without header should omit X-Cmd-Moat-Credits")
+	}
+	if has, val := send("true"); !has || val != "1" {
+		t.Fatalf("passthrough true got has=%v val=%q, want true/1", has, val)
+	}
+	if has, _ := send("0"); has {
+		t.Fatal("passthrough 0 should omit X-Cmd-Moat-Credits")
+	}
+
+	// Global on sends "1" even when client omits or sends "false".
+	client.SetMoatCreditsMode(MoatCreditsOn)
+	if has, val := send(""); !has || val != "1" {
+		t.Fatalf("global on without header got has=%v val=%q, want true/1", has, val)
+	}
+	if has, val := send("false"); !has || val != "1" {
+		t.Fatalf("global on with false got has=%v val=%q, want true/1", has, val)
+	}
+
+	// Per-account off overrides global on.
+	acct.SetMoatCreditsMode(MoatCreditsOff)
+	if has, _ := send("1"); has {
+		t.Fatal("account off should override global on and omit X-Cmd-Moat-Credits")
+	}
+
+	// Global off omits even when client sends "1", while per-account on overrides it.
+	acct.SetMoatCreditsMode(MoatCreditsInherit)
+	client.SetMoatCreditsMode(MoatCreditsOff)
+	if has, _ := send("1"); has {
+		t.Fatal("global off should omit X-Cmd-Moat-Credits")
+	}
+	acct.SetMoatCreditsMode(MoatCreditsOn)
+	if has, val := send(""); !has || val != "1" {
+		t.Fatalf("account on should override global off, got has=%v val=%q", has, val)
+	}
+}

@@ -158,6 +158,7 @@ Fields:
 - `disable_session_identity` — when `true`, upstream requests omit `X-Session-Id` and the body `threadId` (generation and web-tool calls). Defaults to `false`. Per issue #21 reports and maintainer testing, disabling it may improve TPS on some routes, but may make requests easier to identify; cache hits are then decided by the upstream.
 - `commandcode.accounts` — list of Command Code credentials. Requests rotate across enabled accounts (see below). The legacy single-key field `commandcode.api_key` is still accepted and migrated to a one-entry list on load.
 - `commandcode.base_url` — Command Code API base URL.
+- `commandcode.moat_credits` — global MOAT credits policy (`passthrough`, `on`, or `off`). Defaults to `passthrough` (forwards the client's `X-Cmd-Moat-Credits` header as-is; `on` forces `1` and `off` omits it). Per-account overrides (`inherit`, `on`, `off`) are available on `commandcode.accounts[].moat_credits` and in the WebUI edit modal for MOAT accounts.
 - `host` — HTTP listen host. Defaults to `localhost`; use `0.0.0.0` to listen on all interfaces.
 - `port` — HTTP listen port. Defaults to `11434`.
 - `exclude_models` — model ID prefixes hidden from `/v1/models` and rejected by `/v1/chat/completions`. Maintained from the WebUI's Models tab, where the upstream catalog is shown with checkboxes.

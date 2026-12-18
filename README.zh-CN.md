@@ -158,6 +158,7 @@ exclude_models:
 - `disable_session_identity`：设为 `true` 后，发往上游的生成请求与 web-tool 请求不再携带 `X-Session-Id` 和 body 里的 `threadId`。默认 `false`。据 issues #21 反馈及维护者实测，关闭后在某些线路上疑似可提升 TPS，但会带来被识别的风险；缓存命中将由上游自行决定。
 - `commandcode.accounts`：Command Code 账号列表，请求在其间轮换（见下）。旧的 `commandcode.api_key` 单 Key 写法仍然识别，加载时自动迁移为单账号列表。
 - `commandcode.base_url`：Command Code API 地址。
+- `commandcode.moat_credits`：全局 MOAT 积分策略（`passthrough`、`on` 或 `off`），默认 `passthrough`（透传客户端请求头 `X-Cmd-Moat-Credits`；`on` 强制发送 `1`，`off` 不发送）。单账号可通过 `commandcode.accounts[].moat_credits`（`inherit`、`on`、`off`）或在 WebUI 的 MOAT 账号编辑弹窗中单独覆盖。
 - `host`：HTTP 监听地址，默认 `localhost`；对外监听设置为 `0.0.0.0`。
 - `port`：HTTP 监听端口，默认 `11434`。
 - `exclude_models`：从 `/v1/models` 隐藏、并在 `/v1/chat/completions` 中拒绝调用的模型 ID 前缀。在 WebUI「模型」页以复选框方式维护。

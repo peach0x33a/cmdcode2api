@@ -82,7 +82,12 @@ func authMiddleware(cfg *Config, keys *ClientKeyPool) func(http.Handler) http.Ha
 				next.ServeHTTP(w, r)
 				return
 			}
-			if cfg != nil && cfg.NoAuth {
+			// When no-auth is enabled (via no_auth or --no-auth), skip local
+			// client Bearer validation. Even when a client sends a Bearer key,
+			// lookup is skipped so LastUsedAt and per-client-key usage are not
+			// updated (global and per-account usage still record normally).
+			// /admin/* remains protected by adminAuth.
+			if cfg.AuthDisabled() {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -176,16 +181,33 @@ func securityHeaders() func(http.Handler) http.Handler {
 }
 
 func corsMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Cmd-Zdr, X-Session-Id")
-		if r.Method == "OPTIONS" {
-			w.WriteHeader(204)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
+	return corsMiddlewareWithOptions(false)(next)
+}
+
+func corsMiddlewareWithOptions(noAuth bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Avoid wildcard CORS while local auth is disabled so arbitrary
+			// browser origins cannot read responses from or burn quota on the
+			// gateway. The embedded WebUI is same-origin (connect-src 'self').
+			if noAuth {
+				if r.Method == http.MethodOptions {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Cmd-Zdr, X-Session-Id")
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 func loggingMiddleware(next http.Handler) http.Handler {
@@ -200,6 +222,9 @@ func loggingMiddleware(next http.Handler) http.Handler {
 }
 
 func runServer(cc *CCClient, cfg *Config, usage *UsageTracker, ring *logRing) error {
+	if err := validateNoAuthHost(cfg); err != nil {
+		return err
+	}
 	serverStartedAt = time.Now()
 
 	pool := cc.Pool
@@ -243,7 +268,7 @@ func runServer(cc *CCClient, cfg *Config, usage *UsageTracker, ring *logRing) er
 	handler = authMiddleware(cfg, keys)(handler)
 	handler = securityHeaders()(handler)
 	handler = loggingMiddleware(handler)
-	handler = corsMiddleware(handler)
+	handler = corsMiddlewareWithOptions(cfg.AuthDisabled())(handler)
 
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 	srv := &http.Server{
@@ -275,7 +300,16 @@ func runServer(cc *CCClient, cfg *Config, usage *UsageTracker, ring *logRing) er
 	}()
 
 	log.Printf("cmdcode2api listening on http://%s", addr)
-	log.Printf("client keys: %d configured, %d enabled", keys.Len(), keys.EnabledCount())
+	if cfg.AuthDisabled() {
+		log.Printf("client keys: %d configured, %d enabled (bypassed by no-auth)", keys.Len(), keys.EnabledCount())
+		log.Printf("[WARN] local client API key authentication is DISABLED (no_auth / --no-auth); /v1/* endpoints accept unauthenticated requests and skip per-key usage tracking (/admin/* still requires admin_password)")
+		log.Printf("[WARN] wildcard CORS headers are disabled while no-auth is active")
+		if !isNoAuthDefaultHost(cfg.Host) {
+			log.Printf("[WARN] no-auth is bound to non-local host %q because --allow-remote-no-auth was set", cfg.Host)
+		}
+	} else {
+		log.Printf("client keys: %d configured, %d enabled", keys.Len(), keys.EnabledCount())
+	}
 	catalog := getModelCatalog()
 	loadedModels := len(catalog)
 	availableCount := 0

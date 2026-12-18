@@ -94,19 +94,165 @@ func TestCorsPreflightBypassesAuth(t *testing.T) {
 }
 
 func TestAuthMiddlewareNoAuthBypassesAuth(t *testing.T) {
-	cfg := &Config{APIKey: "secret", NoAuth: true}
-	called := false
-	handler := authMiddleware(cfg, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called = true
+	t.Run("legacy nil pool without auth header", func(t *testing.T) {
+		cfg := &Config{APIKey: "secret", NoAuth: true}
+		called := false
+		handler := authMiddleware(cfg, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			called = true
+			if got := clientKeyIDFrom(r.Context()); got != "" {
+				t.Fatalf("clientKeyID = %q, want empty", got)
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+
+		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		if !called || rec.Code != http.StatusOK {
+			t.Fatalf("called=%v status=%d, want true and 200", called, rec.Code)
+		}
+	})
+
+	t.Run("key pool skips lookup even with valid or invalid bearer token", func(t *testing.T) {
+		pool := NewClientKeyPool(nil)
+		k, err := pool.Add("default", "ccgw-valid", true)
+		if err != nil {
+			t.Fatalf("pool.Add: %v", err)
+		}
+		cfg := &Config{NoAuth: true}
+		handler := authMiddleware(cfg, pool)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if got := clientKeyIDFrom(r.Context()); got != "" {
+				t.Fatalf("clientKeyID = %q, want empty", got)
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+
+		for _, authHeader := range []string{"", "Bearer ccgw-valid", "Bearer wrong"} {
+			req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+			if authHeader != "" {
+				req.Header.Set("Authorization", authHeader)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("authHeader=%q status=%d, want 200", authHeader, rec.Code)
+			}
+		}
+		if k.View().LastUsedAt != nil {
+			t.Fatal("RecordUsed should not be called when no-auth is enabled")
+		}
+	})
+
+	t.Run("runtime flag bypasses auth without setting persisted NoAuth", func(t *testing.T) {
+		cfg := &Config{APIKey: "secret", noAuthRuntime: true}
+		handler := authMiddleware(cfg, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+
+		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status=%d, want 200", rec.Code)
+		}
+		if cfg.NoAuth {
+			t.Fatal("persisted NoAuth should remain false")
+		}
+	})
+
+	t.Run("nil config with key pool keeps auth enabled", func(t *testing.T) {
+		pool := NewClientKeyPool([]ClientKeyConfig{{Name: "default", Key: "ccgw-valid"}})
+		handler := authMiddleware(nil, pool)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Fatal("handler should not be called")
+		}))
+
+		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status=%d, want 401", rec.Code)
+		}
+	})
+}
+
+func TestCorsMiddlewareDisabledInNoAuthMode(t *testing.T) {
+	innerCalled := false
+	handler := corsMiddlewareWithOptions(true)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		innerCalled = true
 		w.WriteHeader(http.StatusOK)
 	}))
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
+	if !innerCalled || rec.Code != http.StatusOK {
+		t.Fatalf("GET innerCalled=%v status=%d, want true and 200", innerCalled, rec.Code)
+	}
+	for _, h := range []string{
+		"Access-Control-Allow-Origin",
+		"Access-Control-Allow-Methods",
+		"Access-Control-Allow-Headers",
+	} {
+		if got := rec.Header().Get(h); got != "" {
+			t.Fatalf("GET %s = %q, want empty in no-auth mode", h, got)
+		}
+	}
 
-	if !called || rec.Code != http.StatusOK {
-		t.Fatalf("called=%v status=%d, want true and 200", called, rec.Code)
+	innerCalled = false
+	req = httptest.NewRequest(http.MethodOptions, "/v1/chat/completions", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if innerCalled || rec.Code != http.StatusNoContent {
+		t.Fatalf("OPTIONS innerCalled=%v status=%d, want false and 204", innerCalled, rec.Code)
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("OPTIONS Access-Control-Allow-Origin = %q, want empty in no-auth mode", got)
+	}
+}
+
+func TestValidateNoAuthHost(t *testing.T) {
+	tests := []struct {
+		name    string
+		cfg     *Config
+		wantErr bool
+	}{
+		{name: "auth enabled allows any host", cfg: &Config{Host: "0.0.0.0"}},
+		{name: "no-auth config allows localhost", cfg: &Config{Host: "localhost", NoAuth: true}},
+		{name: "no-auth config allows uppercase trimmed localhost", cfg: &Config{Host: " LocalHost ", NoAuth: true}},
+		{name: "no-auth config allows 127.0.0.1", cfg: &Config{Host: "127.0.0.1", NoAuth: true}},
+		{name: "no-auth runtime allows localhost", cfg: &Config{Host: "localhost", noAuthRuntime: true}},
+		{name: "no-auth rejects 0.0.0.0", cfg: &Config{Host: "0.0.0.0", NoAuth: true}, wantErr: true},
+		{name: "no-auth rejects ::", cfg: &Config{Host: "::", NoAuth: true}, wantErr: true},
+		{name: "no-auth rejects ::1 without override", cfg: &Config{Host: "::1", NoAuth: true}, wantErr: true},
+		{name: "no-auth rejects 127.0.0.2 without override", cfg: &Config{Host: "127.0.0.2", NoAuth: true}, wantErr: true},
+		{name: "no-auth rejects lan ip without override", cfg: &Config{Host: "192.168.1.10", NoAuth: true}, wantErr: true},
+		{name: "no-auth rejects empty host", cfg: &Config{Host: "", NoAuth: true}, wantErr: true},
+		{name: "no-auth runtime rejects 0.0.0.0 without override", cfg: &Config{Host: "0.0.0.0", noAuthRuntime: true}, wantErr: true},
+		{name: "override allows 0.0.0.0", cfg: &Config{Host: "0.0.0.0", NoAuth: true, allowRemoteNoAuth: true}},
+		{name: "override allows ::1", cfg: &Config{Host: "::1", noAuthRuntime: true, allowRemoteNoAuth: true}},
+		{name: "override allows lan ip", cfg: &Config{Host: "192.168.1.10", noAuthRuntime: true, allowRemoteNoAuth: true}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateNoAuthHost(tc.cfg)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("validateNoAuthHost(%+v) err=%v, wantErr=%v", tc.cfg, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestRunServerRejectsNonLocalNoAuth(t *testing.T) {
+	cfg := &Config{Host: "0.0.0.0", Port: 11434, NoAuth: true}
+	cc := NewCCClientWithPool(NewAccountPool(nil), "http://127.0.0.1:1")
+	err := runServer(cc, cfg, &UsageTracker{}, newLogRing())
+	if err == nil {
+		t.Fatal("expected runServer to reject no-auth on 0.0.0.0 without --allow-remote-no-auth")
+	}
+	if !strings.Contains(err.Error(), "--allow-remote-no-auth") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
 

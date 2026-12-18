@@ -116,6 +116,8 @@ After authorizing, the account is appended to `/data/config.yaml` automatically;
 | `--host HOST` | HTTP listen host override, e.g. `0.0.0.0` |
 | `--port PORT` | HTTP listen port override |
 | `--debug` | Print request bodies and all upstream SSE events to stderr |
+| `--no-auth` | Disable local client Bearer API key authentication on API routes (`/v1/*`); does not affect `/webui` or `/admin/*` admin password auth. Runtime-only (not saved to `config.yaml`). Defaults to allowing only `localhost` and `127.0.0.1` |
+| `--allow-remote-no-auth` | Allow `--no-auth` / `no_auth: true` to bind hosts other than `localhost` and `127.0.0.1` (for example `0.0.0.0` or `::1`). Runtime-only (not saved to `config.yaml`) |
 | `--version` | Print the version and Go runtime version, then exit |
 
 ## Configuration
@@ -132,6 +134,7 @@ api_keys:
 admin_password: kR7vBn2xQm9T
 webui: true
 disable_session_identity: false
+no_auth: false
 commandcode:
   base_url: https://api.commandcode.ai
   accounts:
@@ -156,6 +159,7 @@ Fields:
 - `admin_password` — password for the WebUI admin API. Generated on first start when empty and printed once.
 - `webui` — set to `false` to disable serving the embedded WebUI and admin API entirely.
 - `disable_session_identity` — when `true`, upstream requests omit `X-Session-Id` and the body `threadId` (generation and web-tool calls). Defaults to `false`. Per issue #21 reports and maintainer testing, disabling it may improve TPS on some routes, but may make requests easier to identify; cache hits are then decided by the upstream.
+- `no_auth` — when `true`, disables local client Bearer API key authentication on API routes (`/v1/*`). Defaults to `false`. It does **not** affect `/webui` or `/admin/*` (`admin_password` is still required). While active, the server refuses to bind hosts other than `localhost` and `127.0.0.1` unless `--allow-remote-no-auth` is also passed at startup (note the Docker image defaults to `CMD ["--host", "0.0.0.0"]`), wildcard CORS headers (`Access-Control-Allow-Origin: *`) are disabled, and Bearer lookup is skipped even when a key is sent (`LastUsedAt` and per-client-key usage are not updated, while global and per-account usage still record normally).
 - `commandcode.accounts` — list of Command Code credentials. Requests rotate across enabled accounts (see below). The legacy single-key field `commandcode.api_key` is still accepted and migrated to a one-entry list on load.
 - `commandcode.base_url` — Command Code API base URL.
 - `host` — HTTP listen host. Defaults to `localhost`; use `0.0.0.0` to listen on all interfaces.

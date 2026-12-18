@@ -116,6 +116,8 @@ docker run --rm -it --network host -v cmdcode2api-data:/data \
 | `--host HOST` | 覆盖 HTTP 监听地址，例如 `0.0.0.0` |
 | `--port PORT` | 覆盖 HTTP 监听端口 |
 | `--debug` | 向 stderr 打印请求体与全部上游 SSE 事件 |
+| `--no-auth` | 禁用 API 路由（`/v1/*`）的本地客户端 Bearer API Key 鉴权；不影响 `/webui` 与 `/admin/*` 的管理密码认证。仅当前运行生效（不会写入 `config.yaml`），默认仅允许绑定 `localhost` 和 `127.0.0.1` |
+| `--allow-remote-no-auth` | 允许 `--no-auth` / `no_auth: true` 绑定除 `localhost` 和 `127.0.0.1` 以外的地址（例如 `0.0.0.0` 或 `::1`）。仅当前运行生效（不会写入 `config.yaml`） |
 | `--version` | 打印版本与 Go 运行时版本后退出 |
 
 ## 配置
@@ -132,6 +134,7 @@ api_keys:
 admin_password: kR7vBn2xQm9T
 webui: true
 disable_session_identity: false
+no_auth: false
 commandcode:
   base_url: https://api.commandcode.ai
   accounts:
@@ -156,6 +159,7 @@ exclude_models:
 - `admin_password`：WebUI 管理 API 的密码；为空时首次启动自动生成并打印一次。
 - `webui`：设为 `false` 可完全不托管内嵌 WebUI 与管理 API。
 - `disable_session_identity`：设为 `true` 后，发往上游的生成请求与 web-tool 请求不再携带 `X-Session-Id` 和 body 里的 `threadId`。默认 `false`。据 issues #21 反馈及维护者实测，关闭后在某些线路上疑似可提升 TPS，但会带来被识别的风险；缓存命中将由上游自行决定。
+- `no_auth`：设为 `true` 后，禁用 API 路由（`/v1/*`）的本地客户端 Bearer API Key 鉴权，默认 `false`。**不影响** `/webui` 与 `/admin/*`（仍需 `admin_password`）。启用后默认仅允许绑定 `localhost` 和 `127.0.0.1`，绑定其他地址必须同时传入 `--allow-remote-no-auth`（注意 Docker 镜像默认 `CMD ["--host", "0.0.0.0"]`）；同时会关闭通配 CORS 响应头（`Access-Control-Allow-Origin: *`），并且即便客户端携带了 Bearer Key 也会跳过校验（不再更新 `LastUsedAt` 和按客户端密钥统计的用量，全局与按账号用量仍正常记录）。
 - `commandcode.accounts`：Command Code 账号列表，请求在其间轮换（见下）。旧的 `commandcode.api_key` 单 Key 写法仍然识别，加载时自动迁移为单账号列表。
 - `commandcode.base_url`：Command Code API 地址。
 - `host`：HTTP 监听地址，默认 `localhost`；对外监听设置为 `0.0.0.0`。

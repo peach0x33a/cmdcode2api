@@ -16,7 +16,7 @@ import (
 const catalogRefreshInterval = 15 * time.Minute
 
 // Version is the program version, formatted as vX.Y.Z.
-const Version = "v0.4.3"
+const Version = "v0.4.4"
 
 // configFile is a var so tests can redirect config persistence to a temp dir.
 var configFile = "config.yaml"
